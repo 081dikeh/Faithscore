@@ -1,5 +1,5 @@
 // src/hooks/useSolfaPlayback.js
-// FaithScore — SATB Choral Playback Engine (v2: realism rebuild)
+// FaithScore — Solfa playback using ScoreApp's shared sound engine
 //
 // What changed from v1 and why:
 // 1. Bass had no real low-end — every voice reused the same alto/soprano
@@ -31,11 +31,13 @@
 import { useEffect, useRef, useCallback } from 'react'
 import * as Tone from 'tone'
 import { useSolfaStore, solfaToMidiForVoice, migrateMeasure, resolveKeyAt } from '../store/solfaStore'
+import { soundEngine } from '../audio/soundEngine'
+import { buildSolfaSoundSpec } from '../utils/solfaPlaybackSpec.js'
 import { buildPlaySegments, expandRepeats, markersFromNavigationMarkers } from '../utils/segnoNavigation'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SAMPLE MAPS
-// Using gleitz/midi-js-soundfonts hosted on GitHub (free, no CORS issues).
+// Legacy fallback only; normal playback uses the shared ScoreApp sound engine.
 // ─────────────────────────────────────────────────────────────────────────────
 
 // MusyngKite instead of FluidR3_GM — same free/CORS-friendly soundfont
@@ -337,6 +339,8 @@ function buildSchedule(score, tempo, partMutes) {
           const scheduled = {
             time:         Math.max(0, nominalStart + timingOffset),
             dur:          Math.max(0.1, nominalDur - 0.025 + overlap),
+            midi,
+            velocity:     0.7,
             hz,
             vtype,
             panPos,
@@ -508,16 +512,6 @@ function buildVoiceChannel(vtype, panPos, outputNode, onLoad, presetId) {
   return { trigger, dispose, sampler }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SOUND PRESETS
-// ─────────────────────────────────────────────────────────────────────────────
-export const SOUND_PRESETS = [
-  { id:'choir_african',   label:'🎤 African Church Choir',  desc:'Warm, full SATB choir' },
-  { id:'choir_cathedral', label:'🕍 Cathedral Choir',       desc:'Classical choral sound with long reverb' },
-  { id:'choir_gospel',    label:'✝️ Gospel Choir',          desc:'Bright, energetic gospel feel' },
-  { id:'piano',           label:'🎹 Piano Solo',            desc:'Clean piano playback' },
-]
-
 const PRESET_PARAMS = {
   choir_african:   { reverbDecay:2.2, reverbWet:0.26, masterVol:-2  },
   choir_cathedral: { reverbDecay:5.0, reverbWet:0.48, masterVol:-4  },
@@ -549,6 +543,7 @@ export function useSolfaPlayback() {
   const isPlayingRef    = useRef(false)
   const isPausedRef     = useRef(false)
   const transportStart  = useRef(0)
+  const engineRef       = useRef(false)
   const seekOffsetRef   = useRef(0)
   const totalSecsRef    = useRef(0)
   const segmentsRef     = useRef(null)  // played-measure segments of the last built schedule
@@ -559,8 +554,10 @@ export function useSolfaPlayback() {
   const metronomeRef    = useRef(null)
 
   const onPlayingChange = useRef(null)
+  const onErrorChange   = useRef(null)
   const beatListeners   = useRef(new Set())
   function notifyPlaying(v) { onPlayingChange.current?.(v) }
+  function notifyError(message) { onErrorChange.current?.(message) }
   function notifyBeat(b)    { beatListeners.current.forEach(cb => { try { cb(b) } catch (_) {} }) }
 
   // ── Build audio graph ──────────────────────────────────────────────────────
@@ -670,11 +667,17 @@ export function useSolfaPlayback() {
     const tick = () => {
       if (!isPlayingRef.current) return
       const elapsed = Tone.now() - transportStart.current
-      const pos     = seekOffsetRef.current + elapsed
+      const pos     = engineRef.current
+        ? soundEngine.getPosition()
+        : seekOffsetRef.current + elapsed
       const total   = totalSecsRef.current
 
       if (pos >= total - 0.05) {
         if (loopRef.current) {
+          if (engineRef.current) {
+            scheduleAndPlay(0).then(() => notifyBeat(0))
+            return
+          }
           Tone.getTransport().stop()
           Tone.getTransport().cancel()
           seekOffsetRef.current = 0
@@ -702,6 +705,8 @@ export function useSolfaPlayback() {
   }
 
   function doStop(clearBeat = true) {
+    soundEngine.stop()
+    engineRef.current = false
     Tone.getTransport().stop()
     Tone.getTransport().cancel()
     isPlayingRef.current = false
@@ -767,7 +772,66 @@ export function useSolfaPlayback() {
     Tone.getTransport().stop()
     Tone.getTransport().cancel()
     stopCursorLoop()
+    if (engineRef.current) soundEngine.stop()
+    engineRef.current = false
 
+    const effectiveTempo = userTempoRef.current || score.tempo || 80
+    const schedule = buildSchedule(score, effectiveTempo, partMutesRef.current)
+    totalSecsRef.current = schedule.totalSecs
+    segmentsRef.current = schedule.segments
+    tempoRef.current = effectiveTempo
+    seekOffsetRef.current = startSec
+
+    if (await soundEngine.ready()) {
+      soundEngine.setScore(buildSolfaSoundSpec(score, schedule))
+      for (const part of score.parts || []) {
+        const db = partDbRef.current[part.id] ?? 0
+        soundEngine.setPartMix(part.id, {
+          volume: db <= -60 ? 0 : Math.round(Math.pow(10, db / 20) * 100),
+          mute: partMutesRef.current[part.id] ?? false,
+        })
+      }
+      engineRef.current = true
+      const startAt = await soundEngine.play(startSec)
+      if (startAt != null) {
+        notifyError(null)
+        if (metronomeOnRef.current) {
+          if (!metronomeRef.current) {
+            metronomeRef.current = new Tone.MembraneSynth({
+              pitchDecay: 0.04, octaves: 6,
+              envelope: { attack: 0.001, decay: 0.06, sustain: 0, release: 0.05 },
+              volume: -8,
+            }).toDestination()
+          }
+          const met = metronomeRef.current
+          const spb = 60 / effectiveTempo
+          const firstBeat = Math.ceil(startSec / spb - 1e-6)
+          const lastBeat = Math.min(Math.floor(schedule.totalSecs / spb), firstBeat + 600)
+          const beatsPerBar = score.timeSignature?.beats || 4
+          for (let beat = firstBeat; beat <= lastBeat; beat++) {
+            const relativeTime = beat * spb - startSec
+            Tone.getTransport().schedule((audioTime) => {
+              met.triggerAttackRelease(beat % beatsPerBar === 0 ? 'C2' : 'C3', '16n', audioTime)
+            }, Math.max(0, relativeTime))
+          }
+          Tone.getTransport().start(startAt)
+        }
+        isPlayingRef.current = true
+        isPausedRef.current = false
+        notifyPlaying(true)
+        startCursorLoop()
+        return
+      }
+      if (soundEngine.status !== 'error') return
+      engineRef.current = false
+      if (soundEngine.status === 'error') {
+        notifyError(soundEngine.statusInfo?.message || 'ScoreApp audio rendering failed; using the Solfa fallback.')
+      }
+    } else {
+      notifyError(`${soundEngine.statusInfo?.message || 'ScoreApp instrument sounds could not be loaded.'} Using the Solfa fallback.`)
+    }
+
+    engineRef.current = false
     await ensureGraph()
     await _doSchedule(startSec)
 
@@ -784,7 +848,46 @@ export function useSolfaPlayback() {
   // ── Public API ─────────────────────────────────────────────────────────────
   const play = useCallback(async () => {
     await Tone.start()
-    await ensureGraph()
+
+    if (isPausedRef.current && engineRef.current) {
+      const resumeSec = seekOffsetRef.current
+      Tone.getTransport().stop()
+      Tone.getTransport().cancel()
+      const startAt = await soundEngine.play(resumeSec)
+      if (startAt == null) {
+        notifyError(soundEngine.statusInfo?.message || 'Could not resume ScoreApp audio.')
+        doStop(false)
+        return
+      }
+      const schedule = buildSchedule(score, tempoRef.current, partMutesRef.current)
+      if (metronomeOnRef.current) {
+        if (!metronomeRef.current) {
+          metronomeRef.current = new Tone.MembraneSynth({
+            pitchDecay: 0.04, octaves: 6,
+            envelope: { attack: 0.001, decay: 0.06, sustain: 0, release: 0.05 },
+            volume: -8,
+          }).toDestination()
+        }
+        const met = metronomeRef.current
+        const spb = 60 / tempoRef.current
+        const firstBeat = Math.ceil(resumeSec / spb - 1e-6)
+        const lastBeat = Math.min(Math.floor(schedule.totalSecs / spb), firstBeat + 600)
+        const beatsPerBar = score.timeSignature?.beats || 4
+        for (let beat = firstBeat; beat <= lastBeat; beat++) {
+          const relativeTime = beat * spb - resumeSec
+          Tone.getTransport().schedule((audioTime) => {
+            met?.triggerAttackRelease(beat % beatsPerBar === 0 ? 'C2' : 'C3', '16n', audioTime)
+          }, Math.max(0, relativeTime))
+        }
+        Tone.getTransport().start(startAt)
+      }
+      notifyError(null)
+      isPlayingRef.current = true
+      isPausedRef.current = false
+      notifyPlaying(true)
+      startCursorLoop()
+      return
+    }
 
     if (isPausedRef.current) {
       const resumeSec = seekOffsetRef.current
@@ -804,7 +907,12 @@ export function useSolfaPlayback() {
 
   const pause = useCallback(() => {
     if (!isPlayingRef.current) return
-    seekOffsetRef.current += Tone.now() - transportStart.current
+    if (engineRef.current) {
+      soundEngine.pause()
+      seekOffsetRef.current = soundEngine.getPosition()
+    } else {
+      seekOffsetRef.current += Tone.now() - transportStart.current
+    }
     Tone.getTransport().stop()
     Tone.getTransport().cancel()
     isPlayingRef.current = false
@@ -826,30 +934,44 @@ export function useSolfaPlayback() {
   }, [score])
 
   const setTempo = useCallback((bpm) => {
+    const oldTempo = tempoRef.current
     userTempoRef.current = bpm ? Math.max(20, Math.min(300, bpm)) : null
+    const newTempo = userTempoRef.current || score.tempo || 80
     if (isPlayingRef.current) {
-      const cur = seekOffsetRef.current + (Tone.now() - transportStart.current)
-      scheduleAndPlay(cur)
+      const cur = engineRef.current
+        ? soundEngine.getPosition()
+        : seekOffsetRef.current + (Tone.now() - transportStart.current)
+      scheduleAndPlay(engineRef.current ? cur * oldTempo / newTempo : cur)
+    } else if (isPausedRef.current && engineRef.current) {
+      const position = seekOffsetRef.current * oldTempo / newTempo
+      const schedule = buildSchedule(score, newTempo, partMutesRef.current)
+      totalSecsRef.current = schedule.totalSecs
+      segmentsRef.current = schedule.segments
+      tempoRef.current = newTempo
+      seekOffsetRef.current = position
+      soundEngine.setScore(buildSolfaSoundSpec(score, schedule))
+      for (const part of score.parts || []) {
+        const db = partDbRef.current[part.id] ?? 0
+        soundEngine.setPartMix(part.id, {
+          volume: db <= -60 ? 0 : Math.round(Math.pow(10, db / 20) * 100),
+          mute: partMutesRef.current[part.id] ?? false,
+        })
+      }
+    } else {
+      tempoRef.current = newTempo
     }
-  }, [score])
-
-  const setPreset = useCallback(async (presetId) => {
-    const wasPlaying = isPlayingRef.current
-    const curSec = seekOffsetRef.current + (wasPlaying ? Tone.now() - transportStart.current : 0)
-    doStop(false)
-    presetRef.current = presetId
-    teardownGraph()
-    if (wasPlaying) await scheduleAndPlay(curSec)
   }, [score])
 
   const setPartVolume = useCallback((partId, pct) => {
     const db = pct <= 0 ? -60 : 20 * Math.log10(Math.max(0.001, pct / 100))
     partDbRef.current[partId] = db
+    if (engineRef.current) soundEngine.setPartMix(partId, { volume: pct })
     if (partVolsRef.current[partId]) partVolsRef.current[partId].volume.value = db
   }, [])
 
   const setPartMute = useCallback((partId, muted) => {
     partMutesRef.current[partId] = muted
+    if (engineRef.current) soundEngine.setPartMix(partId, { mute: muted })
     if (partVolsRef.current[partId]) partVolsRef.current[partId].mute = muted
   }, [])
 
@@ -873,14 +995,14 @@ export function useSolfaPlayback() {
   const getCurrentSec = useCallback(() => {
     if (!isPlayingRef.current && !isPausedRef.current) return 0
     if (isPausedRef.current) return seekOffsetRef.current
+    if (engineRef.current) return soundEngine.getPosition()
     return seekOffsetRef.current + (Tone.now() - transportStart.current)
   }, [])
 
   const getTotalSecs    = useCallback(() => totalSecsRef.current, [])
   const getCurrentTempo = useCallback(() => userTempoRef.current || score.tempo || 80, [score])
-  const getPreset       = useCallback(() => presetRef.current, [])
-
   const onPlaying = useCallback((cb) => { onPlayingChange.current = cb }, [])
+  const onError = useCallback((cb) => { onErrorChange.current = cb }, [])
   const onBeat    = useCallback((cb) => {
     beatListeners.current.add(cb)
     return () => beatListeners.current.delete(cb)
@@ -899,11 +1021,11 @@ export function useSolfaPlayback() {
   }, [score.parts?.length, score.voiceCombo])
 
   return {
-    play, pause, stop, seekToBeat, setTempo, setPreset, getPreset,
+    play, pause, stop, seekToBeat, setTempo,
     toggleMetronome, toggleLoop,
     getCurrentSec, getTotalSecs, getCurrentTempo,
     setPartVolume, setPartMute, getPartVolume, getPartMuted,
-    onPlaying, onBeat,
+    onPlaying, onError, onBeat,
     isMetronomeOn: () => metronomeOnRef.current,
     isLooping:     () => loopRef.current,
     isPaused:      () => isPausedRef.current,

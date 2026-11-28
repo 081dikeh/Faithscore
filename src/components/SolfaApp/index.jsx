@@ -55,7 +55,7 @@ import {
   migrateMeasure,
 } from "../../store/solfaStore";
 import { PAGE_SIZES_MM } from "../../store/scoreStore";
-import { useSolfaPlayback, SOUND_PRESETS } from "../../hooks/useSolfaPlayback";
+import { useSolfaPlayback } from "../../hooks/useSolfaPlayback";
 import {
   exportSolfaPDF,
   exportSolfaAudio,
@@ -319,9 +319,8 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
     setPartMute,
     getPartVolume,
     getPartMuted,
-    setPreset,
-    getPreset,
     onPlaying,
+    onError,
     onBeat,
     isMetronomeOn,
     isLooping,
@@ -329,6 +328,7 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
   } = useSolfaPlayback();
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackError, setPlaybackError] = useState("");
   const [metronomeOn, setMetronomeOn] = useState(false);
   const [looping, setLooping] = useState(false);
   const [tempoOverride, setTempoOverride] = useState("");
@@ -342,7 +342,8 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
   // now subscribes to onBeat directly in small isolated components instead.
   useEffect(() => {
     onPlaying((v) => setIsPlaying(v));
-  }, []);
+    onError((message) => setPlaybackError(message || ""));
+  }, [onPlaying, onError]);
 
   const displayTempo = tempoOverride
     ? Number(tempoOverride)
@@ -355,7 +356,6 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
   // only shown while this is toggled on (handy while entering/checking
   // lyric alignment); lyric text itself is always visible either way.
   const [lyricsMode, setLyricsMode] = useState(false);
-  const [selectedPreset, setSelectedPreset] = useState("choir_african");
   const [partVolumes, setPartVolumes] = useState({});
   const [zoom, setZoom] = useState(1.0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -1675,33 +1675,12 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
             <Repeat size={15} strokeWidth={2} />
           </button>
 
-          {/* Preset picker */}
-          <select
-            value={selectedPreset}
-            onChange={async (e) => {
-              const id = e.target.value;
-              setSelectedPreset(id);
-              await setPreset(id);
-            }}
-            title="Sound preset"
-            style={{
-              background: "#374151",
-              border: "1px solid #4b5563",
-              borderRadius: 5,
-              color: "white",
-              fontSize: 11,
-              padding: "3px 6px",
-              cursor: "pointer",
-              outline: "none",
-              maxWidth: 160,
-            }}
+          <span
+            title="Uses the same FluidR3 sound engine as ScoreApp, with SATB instruments assigned by voice"
+            style={{ color: "#d1d5db", fontSize: 11, whiteSpace: "nowrap" }}
           >
-            {SOUND_PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
+            ScoreApp voices
+          </span>
 
           {/* Mixer toggle */}
           <button
@@ -1728,6 +1707,22 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
         </div>
       </div>
       {/* end sticky top chrome */}
+
+      {playbackError && (
+        <div
+          role="alert"
+          style={{
+            background: "#fef2f2",
+            borderBottom: "1px solid #fecaca",
+            color: "#991b1b",
+            padding: "6px 14px",
+            fontSize: 12,
+            flexShrink: 0,
+          }}
+        >
+          Playback issue: {playbackError}
+        </div>
+      )}
 
       {/* ── Info bar ── */}
       <div
@@ -1774,13 +1769,13 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
             flexShrink: 0,
           }}
         >
-          {/* Preset description */}
+          {/* Shared playback description */}
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <span style={{ fontSize: 11, color: "#6ee7b7", fontWeight: 700 }}>
-              {SOUND_PRESETS.find((p) => p.id === selectedPreset)?.label}
+              ScoreApp voices
             </span>
             <span style={{ fontSize: 10, color: "#6b7280" }}>
-              {SOUND_PRESETS.find((p) => p.id === selectedPreset)?.desc}
+              Shared FluidR3 sound engine; S/A/T/B parts use their corresponding ScoreApp voice instruments.
             </span>
           </div>
 
