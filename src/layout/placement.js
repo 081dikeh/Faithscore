@@ -187,7 +187,17 @@ export function layoutMarkings({ zones, score, isVocal = () => false, capacity =
       const x0 = first ? xAtBeat(seg[0], h.startBeat, capacity(part, h.startMeasure)) - 0.6 * sp : (seg[0].beat0X ?? seg[0].x)
       const lz = seg[seg.length - 1]
       const x1 = last ? xAtBeat(lz, h.endBeat, capacity(part, h.endMeasure)) - 0.6 * sp : (lz.endX ?? lz.x + lz.width)
-      return { seg, first, last, x0, x1: Math.max(x1, x0 + 2 * sp) }
+      // A hairpin sits BESIDE a dynamic on the same row, never on top of it: a dynamic at its start
+      // pushes the start to the dynamic's right edge, one at its end pulls the end back to the
+      // dynamic's left edge, each by autoplaceHairpinDynamicsDistance.
+      const gapX = config.hairpinDynamicsDistance.value * sp
+      let hx0 = x0, hx1 = x1
+      for (const d of entries) {
+        if (d.kind !== 'dynamic' || d.partId !== h.partId || d.side !== side || d.line !== lineKeyOf(seg[0])) continue
+        if (hx0 >= d.x0 - gapX && hx0 <= d.x1) hx0 = d.x1 + gapX
+        if (hx1 >= d.x0 - gapX && hx1 <= d.x1) hx1 = d.x0 - gapX
+      }
+      return { seg, first, last, x0: hx0, x1: Math.max(hx1, hx0 + 2 * sp) }
     })
     const total = xs.reduce((a, s) => a + (s.x1 - s.x0), 0) || 1
     let run = 0

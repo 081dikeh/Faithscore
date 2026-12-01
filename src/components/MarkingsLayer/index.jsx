@@ -42,7 +42,9 @@ export default function MarkingsLayer({
   zones, score, selectedMarking, onSelect, onOffset, onPlacement, rootRef, debug = false,
 }) {
   const [drag, setDrag] = useState(null) // { id, kind, sp, ox, oy, dx, dy }
+  const dragRef = useRef(null) // always current: pointer events can arrive before React re-renders
   const svgRef = useRef(null)
+  const setDragBoth = (v) => { dragRef.current = v; setDrag(v) }
 
   const result = useMemo(
     () =>
@@ -96,22 +98,25 @@ export default function MarkingsLayer({
     if (!root) return
     const p = pointerToLocal(e, root)
     e.currentTarget.setPointerCapture?.(e.pointerId)
-    setDrag({ id: item.id, kind: KIND_OF[item.kind], sp: piece.sp, ox: item.offsetSp.x, oy: item.offsetSp.y, sx: p.x, sy: p.y, dx: 0, dy: 0 })
+    setDragBoth({ id: item.id, kind: KIND_OF[item.kind], sp: piece.sp, ox: item.offsetSp.x, oy: item.offsetSp.y, sx: p.x, sy: p.y, dx: 0, dy: 0 })
   }
   const move = (e) => {
-    if (!drag) return
+    const d = dragRef.current
+    if (!d) return
     const p = pointerToLocal(e, rootRef.current)
-    setDrag({ ...drag, dx: p.x - drag.sx, dy: p.y - drag.sy })
+    setDragBoth({ ...d, dx: p.x - d.sx, dy: p.y - d.sy })
   }
   const end = (e) => {
-    if (!drag) return
+    const d = dragRef.current
+    if (!d) return
     e.currentTarget.releasePointerCapture?.(e.pointerId)
-    const moved = Math.abs(drag.dx) + Math.abs(drag.dy) > 2
-    if (moved) {
+    const p = pointerToLocal(e, rootRef.current) // final position, not the last re-rendered one
+    const dx = p.x - d.sx, dy = p.y - d.sy
+    if (Math.abs(dx) + Math.abs(dy) > 2) {
       const r = (v) => Math.round(v * 20) / 20 // 0.05 sp resolution
-      onOffset(drag.kind, drag.id, { x: r(drag.ox + drag.dx / drag.sp), y: r(drag.oy + drag.dy / drag.sp) })
+      onOffset(d.kind, d.id, { x: r(d.ox + dx / d.sp), y: r(d.oy + dy / d.sp) })
     }
-    setDrag(null)
+    setDragBoth(null)
   }
 
   const nodes = []
@@ -127,6 +132,7 @@ export default function MarkingsLayer({
       const hit = (
         <rect
           key={`hit-${item.id}-${pi}`}
+          data-export-skip
           x={piece.box.x0 - pad} y={piece.box.y0 - pad}
           width={piece.box.x1 - piece.box.x0 + 2 * pad} height={piece.box.y1 - piece.box.y0 + 2 * pad}
           fill="transparent" style={{ pointerEvents: 'all', cursor: drag ? 'grabbing' : 'grab' }}
@@ -172,7 +178,7 @@ export default function MarkingsLayer({
       nodes.push(
         <g key={`${item.id}-${pi}`} transform={`translate(${live.dx} ${live.dy})`}>
           {isSel && (
-            <rect x={piece.box.x0 - pad} y={piece.box.y0 - pad} width={piece.box.x1 - piece.box.x0 + 2 * pad} height={piece.box.y1 - piece.box.y0 + 2 * pad}
+            <rect data-export-skip x={piece.box.x0 - pad} y={piece.box.y0 - pad} width={piece.box.x1 - piece.box.x0 + 2 * pad} height={piece.box.y1 - piece.box.y0 + 2 * pad}
               fill="rgba(37,99,235,0.10)" stroke={SEL} strokeWidth={1.2} rx={3} style={{ pointerEvents: 'none' }} />
           )}
           {art}
@@ -208,7 +214,7 @@ function PlacementDiagnostics({ zones, result }) {
   }
   const f = (v) => (Math.round(v * 100) / 100).toString()
   return (
-    <g fontFamily="ui-monospace, Menlo, Consolas, monospace" fontSize={8} style={{ pointerEvents: 'none' }}>
+    <g data-export-skip fontFamily="ui-monospace, Menlo, Consolas, monospace" fontSize={8} style={{ pointerEvents: 'none' }}>
       {staves.map((z) => {
         const sp = z.staveLineSpacing, top = z.staveTopLineY, bot = top + 4 * sp
         return (
@@ -230,7 +236,7 @@ function PlacementDiagnostics({ zones, result }) {
               <rect x={p.box.x0} y={p.box.y0} width={p.box.x1 - p.box.x0} height={p.box.y1 - p.box.y0} fill="none" stroke={col} strokeWidth={0.7} />
               <circle cx={(p.box.x0 + p.box.x1) / 2} cy={d.anchorY} r={1.6} fill={col} />
               <text x={p.box.x0} y={d.side === 'above' ? p.box.y0 - 2 : p.box.y1 + 8} fill={col}>
-                {it.kind} {d.side} · auto {f(d.autoShiftSp)} sp · user {f(d.userOffsetSp.x)},{f(d.userOffsetSp.y)} sp · gap {f(d.clearanceToStaffSp)} sp{bad ? ' · COLLIDES' : ''}
+                {it.kind} {d.side} · auto {f(d.autoShiftSp)} sp · user {f(d.userOffsetSp.x)},{f(d.userOffsetSp.y)} sp · gap {f(d.clearanceToStaffSp)} sp{bad ? ' · COLLIDES with ' + it.collisions.map((id) => result.byId.get(id)?.kind + '@' + (Math.round(result.byId.get(id)?.pieces[0]?.box.x0 ?? 0))).join(', ') : ''}
               </text>
             </g>
           )

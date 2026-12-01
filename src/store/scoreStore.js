@@ -5,6 +5,8 @@ import { effectiveRepeats } from '../utils/segnoNavigation.js'
 
 // ── Auto-save helpers ─────────────────────────────────────────────────────────
 const AUTOSAVE_KEY = 'scoreai_autosave'
+const MARKING_KEYS = { dynamic: 'dynamics', hairpin: 'hairpins', octaveLine: 'octaveLines', staffText: 'staffTexts' }
+
 function saveToStorage(score) {
   try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(score)) } catch(e) {}
 }
@@ -476,6 +478,7 @@ export const useScoreStore = create((set, get) => ({
   selectedMeasureIndex: null,
   selectedNoteId: null,   // can be a real note OR a rest note id
   selectedMarking: null,  // { kind: 'dynamic'|'hairpin'|'staffText'|'octaveLine'|'rehearsalMark', id }
+  showPlacementDebug: false,  // diagnostic overlay of the marking placement engine
 
   inputMode: 'select',
   selectedDuration: 'q',
@@ -2028,6 +2031,37 @@ export const useScoreStore = create((set, get) => ({
 
   // ── Selecting / deleting a placed marking (dynamic, hairpin, staff text, octave line, rehearsal mark) ──
   selectMarking: (kind, id) => set({ selectedMarking: { kind, id }, selectedNoteId: null }),
+  setShowPlacementDebug: (v) => set({ showPlacementDebug: !!v }),
+
+  // User offset (in STAFF SPACES, {x,y}) or null to reset. Applied last by the placement engine.
+  setMarkingOffset: (kind, id, offset) => {
+    const key = MARKING_KEYS[kind]
+    if (!key) return
+    const list = get().score[key] || []
+    if (!list.some(m => m.id === id)) return
+    get()._snapshot()
+    set(s => ({ score: { ...s.score, [key]: (s.score[key] || []).map(m => {
+      if (m.id !== id) return m
+      const { offset: _o, ...rest } = m
+      return offset ? { ...rest, offset: { x: +offset.x || 0, y: +offset.y || 0 } } : rest
+    }) } }))
+    saveToStorage(get().score)
+  },
+
+  // Side override: 'above' | 'below', or null to go back to the default for the staff.
+  setMarkingPlacement: (kind, id, placement) => {
+    const key = MARKING_KEYS[kind]
+    if (!key) return
+    const list = get().score[key] || []
+    if (!list.some(m => m.id === id)) return
+    get()._snapshot()
+    set(s => ({ score: { ...s.score, [key]: (s.score[key] || []).map(m => {
+      if (m.id !== id) return m
+      const { placement: _p, ...rest } = m
+      return (placement === 'above' || placement === 'below') ? { ...rest, placement } : rest
+    }) } }))
+    saveToStorage(get().score)
+  },
   clearMarkingSelection: () => set(s => s.selectedMarking ? { selectedMarking: null } : s),
   deleteSelectedMarking: () => {
     const m = get().selectedMarking

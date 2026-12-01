@@ -88,7 +88,7 @@ export function exportMusicXML(score) {
       const pending = []
       ;(score.dynamics||[]).forEach(d => {
         if (d.partId === part.id && d.measureIndex === mi)
-          pending.push({ beat: d.beat, xml: xml('direction', { placement: 'below' },
+          pending.push({ beat: d.beat, xml: xml('direction', { placement: d.placement || 'below' },
             xml('direction-type', {}, xml('dynamics', {},
               DYNAMIC_TAGS.has(d.value) ? xml(d.value, {}) : xmlLeaf('other-dynamics', d.value)
             ))
@@ -96,7 +96,7 @@ export function exportMusicXML(score) {
       })
       ;(score.staffTexts||[]).forEach(t => {
         if (t.partId === part.id && t.measureIndex === mi)
-          pending.push({ beat: t.beat, xml: xml('direction', { placement: 'above' },
+          pending.push({ beat: t.beat, xml: xml('direction', { placement: t.placement || 'above' },
             xml('direction-type', {}, xmlLeaf('words', t.text))
           )})
       })
@@ -109,12 +109,28 @@ export function exportMusicXML(score) {
       ;(score.hairpins||[]).forEach(h => {
         if (h.partId !== part.id) return
         if (h.startMeasure === mi)
-          pending.push({ beat: h.startBeat, xml: xml('direction', { placement: 'below' },
+          pending.push({ beat: h.startBeat, xml: xml('direction', { placement: h.placement || 'below' },
             xml('direction-type', {}, xml('wedge', { type: h.type === 'cresc' ? 'crescendo' : 'diminuendo', number: '1' }))
           )})
         if (h.endMeasure === mi)
-          pending.push({ beat: h.endBeat, xml: xml('direction', { placement: 'below' },
+          pending.push({ beat: h.endBeat, xml: xml('direction', { placement: h.placement || 'below' },
             xml('direction-type', {}, xml('wedge', { type: 'stop', number: '1' }))
+          )})
+      })
+      // 8va / 8vb / 15ma / 15mb: MusicXML <octave-shift>. type="down" = written lower than it
+      // sounds (8va / 15ma); type="up" = written higher (8vb / 15mb). Stop sits at the bar's end.
+      ;(score.octaveLines||[]).forEach(o => {
+        if (o.partId !== part.id) return
+        const below = /8vb|15mb/i.test(o.type)
+        const size = /15/.test(o.type) ? '15' : '8'
+        const side = o.placement || (below ? 'below' : 'above')
+        if (o.startMeasure === mi)
+          pending.push({ beat: 0, xml: xml('direction', { placement: side },
+            xml('direction-type', {}, xml('octave-shift', { type: below ? 'up' : 'down', size, number: '1' }))
+          )})
+        if (o.endMeasure === mi)
+          pending.push({ beat: capacity, xml: xml('direction', { placement: side },
+            xml('direction-type', {}, xml('octave-shift', { type: 'stop', size, number: '1' }))
           )})
       })
       pending.sort((a, b) => a.beat - b.beat)
@@ -402,6 +418,7 @@ export function importMusicXML(xmlText) {
   if (!partEls.length) return { score: null, warnings: ['No parts found in this file.'] }
 
   const dynamics = [], hairpins = [], rehearsalMarks = [], staffTexts = [], barlines = [], voltas = [], openVoltas = []
+  const octaveLines = [], openOctave = new Map() // "partId:number" -> the octave line still open
   let splitVoiceCount = 0, sawGraceNotes = false, sawUnsupportedDur = false
 
   const parts = partEls.flatMap((partEl, pi) => {
@@ -457,15 +474,19 @@ export function importMusicXML(xmlText) {
       xmlElementChildren(measureEl).forEach(child => {
         const tag = xmlNodeName(child)
         if (tag === 'direction') {
+          // Only the side (above/below) is imported - NOT default-y, which MuseScore writes for every
+          // direction; FaithScore places markings itself (src/layout/placement.js).
+          const side = child.getAttribute('placement')
+          const placementProp = side === 'above' || side === 'below' ? { placement: side } : {}
           const dyn = xmlQuery(child, 'direction-type > dynamics')
           if (dyn) {
             const dynEl = xmlElementChildren(dyn)[0]
             const value = xmlNodeName(dynEl) === 'other-dynamics' ? dynEl.textContent : xmlNodeName(dynEl)
-            if (value) dynamics.push({ id: importUid(), partId: primaryPartId, measureIndex: mi, beat: cursorBeat, value })
+            if (value) dynamics.push({ id: importUid(), partId: primaryPartId, measureIndex: mi, beat: cursorBeat, value, ...placementProp })
           }
           const words = xmlQuery(child, 'direction-type > words')
           if (words && words.textContent.trim()) {
-            staffTexts.push({ id: importUid(), partId: primaryPartId, measureIndex: mi, beat: cursorBeat, text: words.textContent.trim() })
+            staffTexts.push({ id: importUid(), partId: primaryPartId, measureIndex: mi, beat: cursorBeat, text: words.textContent.trim(), ...placementProp })
           }
           const rehearsal = xmlQuery(child, 'direction-type > rehearsal')
           if (rehearsal && pi === 0) {
@@ -477,11 +498,34 @@ export function importMusicXML(xmlText) {
             if (type === 'crescendo' || type === 'diminuendo') {
               hairpins.push({
                 id: importUid(), partId: primaryPartId, startMeasure: mi, startBeat: cursorBeat,
-                endMeasure: mi, endBeat: capacity, type: type === 'crescendo' ? 'cresc' : 'decresc',
+                endMeasure: mi, endBeat: capacity, type: type === 'crescendo' ? 'cresc' : 'decresc', ...placementProp,
               })
             } else if (type === 'stop') {
               const last = hairpins.filter(h => h.partId === primaryPartId).pop()
               if (last) { last.endMeasure = mi; last.endBeat = cursorBeat }
+            }
+          }
+          // <octave-shift type="down|up|stop" size="8|15">: down = 8va/15ma, up = 8vb/15mb
+          const octShift = xmlQuery(child, 'direction-type > octave-shift')
+          if (octShift) {
+            const type = octShift.getAttribute('type')
+            const size = octShift.getAttribute('size') === '15' ? '15' : '8'
+            const key = `${primaryPartId}:${octShift.getAttribute('number') || '1'}`
+            if (type === 'down' || type === 'up') {
+              const line = {
+                id: importUid(), partId: primaryPartId, startMeasure: mi, endMeasure: mi,
+                type: type === 'down' ? (size === '15' ? '15ma' : '8va') : (size === '15' ? '15mb' : '8vb'),
+                ...placementProp,
+              }
+              octaveLines.push(line)
+              openOctave.set(key, line)
+            } else if (type === 'stop') {
+              const open = openOctave.get(key)
+              if (open) {
+                // a stop written at the very start of a later bar closes the bar before it
+                open.endMeasure = cursorBeat <= 1e-6 && mi > open.startMeasure ? mi - 1 : mi
+                openOctave.delete(key)
+              }
             }
           }
         } else if (tag === 'barline') {
@@ -652,7 +696,7 @@ export function importMusicXML(xmlText) {
     id: importUid(),
     title, composer, tempo,
     parts: paddedParts,
-    dynamics, hairpins, rehearsalMarks, staffTexts, barlines, voltas, octaveLines: [],
+    dynamics, hairpins, rehearsalMarks, staffTexts, barlines, voltas, octaveLines,
   }
 
   return { score, warnings }
@@ -840,6 +884,7 @@ function headerHeightMmFor(arranger) {
 // upward by that overhang so the crop actually starts above the row.
 function findSystemTops(svg, topMargin = 0) {
   const markers = Array.from(svg.querySelectorAll('text'))
+    .filter(t => !t.closest('[data-markings-export]')) // marking text is not a bar number
     .map(t => ({
       y: parseFloat(t.getAttribute('y')),
       x: parseFloat(t.getAttribute('x')),
@@ -858,9 +903,11 @@ function findSystemTops(svg, topMargin = 0) {
 // comments), plus a little slack for font ascent and the octave-number
 // marks, which reach a bit further up than the main glyph body.
 function solfaTopMarginFor(score) {
-  if (!score?.showSolfaAbove) return 0
   const staffSize = useScoreStore.getState().staffSize || 10
-  return staffSize * 2.5
+  // Markings above the staff (text, dynamics, octave lines, the sol-fa row) reach up to ~3.5 sp
+  // above a system's nominal top; the renderer leaves SYSTEM_GAP = 5 sp between systems, so a
+  // crop that starts 3.5 sp early never touches the previous system.
+  return staffSize * 3.5
 }
 
 // Groups system top-positions into page-sized chunks (in the SVG's own
@@ -886,6 +933,28 @@ function paginateSystems(sysTops, totalH, usableFirstUnits, usableRestUnits) {
 }
 
 // Builds one cropped <svg> clone showing only [y, y+height) of the original.
+// The score page holds TWO svgs: VexFlow's (notes, staves, lyrics) and the placement layer
+// (dynamics, hairpins, octave lines, staff text — see components/MarkingsLayer). Print and PDF
+// need ONE svg per page, so the layer's artwork is copied into a clone of the VexFlow svg (both
+// share one coordinate system). Hit areas, selection boxes and the diagnostic overlay are left out.
+function scorePageSvgs(pageEl) {
+  const layer = pageEl.querySelector('svg[data-markings-layer]')
+  const out = []
+  pageEl.querySelectorAll('svg').forEach(svg => {
+    if (svg.hasAttribute('data-markings-layer')) return
+    if (!layer) { out.push(svg); return }
+    const merged = svg.cloneNode(true)
+    const NS = 'http://www.w3.org/2000/svg'
+    const g = document.createElementNS(NS, 'g')
+    g.setAttribute('data-markings-export', '')
+    layer.childNodes.forEach(node => g.appendChild(node.cloneNode(true)))
+    g.querySelectorAll('[data-export-skip]').forEach(el => el.remove())
+    merged.appendChild(g)
+    out.push(merged)
+  })
+  return out
+}
+
 function cropSvg(svg, totalW, y, height) {
   const clone = svg.cloneNode(true)
   clone.removeAttribute('width')
@@ -920,7 +989,7 @@ export function printScore(score) {
 
   const svgElements = []
   pages.forEach(page => {
-    page.querySelectorAll('svg').forEach(svg => svgElements.push(svg))
+    scorePageSvgs(page).forEach(svg => svgElements.push(svg))
   })
   if (!svgElements.length) { dialog.alert('The score hasn\'t finished drawing yet. Wait a moment and try again.', { tone: 'warn', title: 'Nothing to print yet' }); return }
 
@@ -1093,7 +1162,7 @@ export async function exportScorePdfBlob(score) {
 
   const svgElements = []
   pageEls.forEach(page => {
-    page.querySelectorAll('svg').forEach(svg => svgElements.push(svg))
+    scorePageSvgs(page).forEach(svg => svgElements.push(svg))
   })
   if (!svgElements.length) throw new Error('No score SVG found.')
 

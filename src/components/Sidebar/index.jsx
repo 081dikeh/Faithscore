@@ -608,7 +608,7 @@ export default function Sidebar({ collapsed, setCollapsed }) {
       )}
 
       {/* Scrollable content area */}
-      <div style={{ flex:1, overflowY:'auto', overflowX:'hidden' }}>
+      <div style={{ flex:1, minHeight:0, overflowY:'auto', overflowX:'hidden', paddingBottom:40 }}>
         {activeTab==='palettes'   && <PalettesTab   search={search} />}
         {activeTab==='parts'      && <PartsTab />}
         {activeTab==='lyrics'     && <LyricsTab />}

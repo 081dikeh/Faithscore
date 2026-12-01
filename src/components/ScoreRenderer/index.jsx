@@ -1,5 +1,6 @@
 // src/components/ScoreRenderer/index.jsx
-import { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
+import MarkingsLayer from "../MarkingsLayer/index.jsx";
 import {
   Renderer,
   Stave,
@@ -103,23 +104,6 @@ function scaleMusicGlyphs(svg, scale) {
   });
 }
 // ── Unified "above/below staff" clearance ──────────────────────────────────
-// Every marking that sits above or below the staff (dynamics, hairpins,
-// staff text/tempo, 8va/8vb, articulations) uses THIS SAME calculation, so
-// they all sit at a consistent, correctly-scaled distance from the staff —
-// previously each one had its own separate (and inconsistent) pixel offset.
-//
-// realSP = actual pixels-per-staff-space for this specific stave, derived
-// directly from the zone's click-zone height (z.height = realSP * 7, since
-// STAVE_HEIGHT = STAFF_HEIGHT(realSP*4) + realSP*3). This is more direct
-// than the old "scale = z.height/98" ratio and avoids compounding error.
-//
-// Clearance = 1.2 staff-spaces — a clearly visible gap in real engraving
-// terms, scaled correctly for whatever staff size is actually rendering.
-function aboveBelowGap(zoneHeight) {
-  const realSP = zoneHeight / 7;
-  return realSP * 1.2;
-}
-
 // Middle of staff for rests — VexFlow places rest glyph at this key position.
 // Bass clef lines (bottom→top): G2 B2 D3 F3 A3 — middle line = D3
 // Treble clef lines (bottom→top): E4 G4 B4 D5 F5 — middle line = B4
@@ -614,6 +598,9 @@ export default function ScoreRenderer() {
   const selectNote = useScoreStore((s) => s.selectNote);
   const selectedMarking = useScoreStore((s) => s.selectedMarking);
   const selectMarking = useScoreStore((s) => s.selectMarking);
+  const setMarkingOffset = useScoreStore((s) => s.setMarkingOffset);
+  const setMarkingPlacement = useScoreStore((s) => s.setMarkingPlacement);
+  const showPlacementDebug = useScoreStore((s) => s.showPlacementDebug);
   const moveNote = useScoreStore((s) => s.moveNote);
   const setNotePitch = useScoreStore((s) => s.setNotePitch);
   const playbackBeat = useScoreStore((s) => s.playbackBeat);
@@ -628,43 +615,11 @@ export default function ScoreRenderer() {
   const measuresPerLine = useScoreStore((s) => s.measuresPerLine ?? 4);
   const autoLayout = useScoreStore((s) => s.autoLayout ?? true);
   const staffSize = useScoreStore((s) => s.staffSize ?? 10);
-  const dynamics = useScoreStore((s) => s.score.dynamics || EMPTY_ARR);
-  const hairpins = useScoreStore((s) => s.score.hairpins || EMPTY_ARR);
   const rehearsalMarks = useScoreStore(
     (s) => s.score.rehearsalMarks || EMPTY_ARR,
   );
   const barlines = useScoreStore((s) => s.score.barlines || EMPTY_ARR);
-  const octaveLines = useScoreStore((s) => s.score.octaveLines || EMPTY_ARR);
-  const staffTextsForLanes = useScoreStore(
-    (s) => s.score.staffTexts || EMPTY_ARR,
-  );
 
-  // Multiple text/line-based markings (dynamics, staff text) can land on the
-  // same bar. Without this they'd render on top of each other. Assign each one a
-  // "lane" so they stack outward from the staff instead.
-  // NOTE: Hairpins (crescendos) and octave lines always stay directly on/below
-  // the staff (lane 0) — they do not participate in the lane stacking system.
-  const textLaneIndex = useMemo(() => {
-    const byMeasure = new Map(); // "partId::measureIndex::side" -> [{id, beat}]
-    const push = (partId, measureIndex, id, beat, side) => {
-      const key = `${partId}::${measureIndex}::${side}`;
-      if (!byMeasure.has(key)) byMeasure.set(key, []);
-      byMeasure.get(key).push({ id, beat });
-    };
-    dynamics.forEach((d) =>
-      push(d.partId, d.measureIndex, d.id, d.beat, "above"),
-    );
-    staffTextsForLanes.forEach((t) =>
-      push(t.partId, t.measureIndex, t.id, t.beat, "above"),
-    );
-    // hairpins and octaveLines omitted — they use their own fixed positioning
-    const map = new Map();
-    byMeasure.forEach((list) => {
-      list.sort((a, b) => a.beat - b.beat);
-      list.forEach((item, idx) => map.set(item.id, idx));
-    });
-    return map;
-  }, [dynamics, staffTextsForLanes]);
 
   const render = useCallback(() => {
     if (!containerRef.current) return;
@@ -1380,6 +1335,7 @@ export default function ScoreRenderer() {
         const lyricQueue = [];
         let lowestBottom = -Infinity;
         let rowBottomLineY = null;
+        const rowZones = []; // measure zones of this staff on this system (placement engine)
 
         for (let colInLine = 0; colInLine < lineCols.length; colInLine++) {
           const col = lineCols[colInLine];
@@ -2063,12 +2019,12 @@ export default function ScoreRenderer() {
                     // syllable's real rendered width so centering is exact.
                     const { width } = ctx.measureText(text);
                     const noteX = vfNotes[ni].getAbsoluteX();
-                    lyricQueue.push({ vk, text, x: noteX - width / 2 });
+                    lyricQueue.push({ vk, text, x: noteX - width / 2, col });
                   } catch (_) {}
                 });
                 // Verse number at the start of each system.
                 if (showVerseTags && isFirst)
-                  lyricQueue.push({ vk, text: verse.tag, x: stave.getX() + SP * 1.3, bold: true });
+                  lyricQueue.push({ vk, text: verse.tag, x: stave.getX() + SP * 1.3, bold: true, col });
               });
               ctx.setFont(FONT_SCORE, 10);
             }
@@ -2661,7 +2617,7 @@ export default function ScoreRenderer() {
               endX = stave.getNoteEndX() - 8;
             } catch (_) {}
 
-            allZones.push({
+            const mZone = {
               type: "measure",
               partId: part.id,
               measureIndex: col,
@@ -2676,7 +2632,9 @@ export default function ScoreRenderer() {
               noteAreaWidth,
               staveTopLineY, // actual pixel Y of top staff line
               staveLineSpacing, // pixel spacing between staff lines (usually 10)
-            });
+            };
+            allZones.push(mZone);
+            rowZones.push(mZone);
 
             // Beat at which each rendered event starts (for placement anchors)
             const noteStarts = [];
@@ -2686,6 +2644,46 @@ export default function ScoreRenderer() {
                 noteStarts.push(acc);
                 acc += noteDuration(n);
               });
+            }
+
+            // ── Geometry for the marking placement engine (src/layout/placement.js) ──
+            //   beatAnchors : where each note really sits (x) at its beat
+            //   noteBoxes   : notehead + stem (+ accidental) boxes, so markings can clear them
+            // Both are in drawing units, like everything else here; scaled with the other
+            // zone fields where setZones is called.
+            {
+              const beatAnchors = [];
+              const noteBoxes = [];
+              vfNotes.forEach((vfNote, ni) => {
+                try {
+                  const absX = vfNote.getAbsoluteX();
+                  beatAnchors.push({ beat: noteStarts[ni], x: absX + 0.6 * staveLineSpacing });
+                  if (renderSeq[ni]?.isRest) return;
+                  const ys = vfNote.getYs();
+                  let y0 = Math.min(...ys), y1 = Math.max(...ys);
+                  try {
+                    if (vfNote.hasStem && vfNote.hasStem()) {
+                      const e = vfNote.getStemExtents();
+                      y0 = Math.min(y0, e.topY, e.baseY);
+                      y1 = Math.max(y1, e.topY, e.baseY);
+                    }
+                  } catch (_) {}
+                  let hasAcc = false;
+                  try {
+                    hasAcc = vfNote
+                      .getModifiers()
+                      .some((m) => m.getCategory && /accidental/i.test(m.getCategory()));
+                  } catch (_) {}
+                  noteBoxes.push({
+                    x0: absX - (hasAcc ? 1.2 : 0.1) * staveLineSpacing,
+                    x1: absX + 1.6 * staveLineSpacing,
+                    y0: y0 - 0.6 * staveLineSpacing,
+                    y1: y1 + 0.6 * staveLineSpacing,
+                  });
+                } catch (_) {}
+              });
+              mZone.beatAnchors = beatAnchors;
+              mZone.noteBoxes = noteBoxes;
             }
 
             // Per-note/rest zones — base notes AND individual chord note zones
@@ -2785,6 +2783,15 @@ export default function ScoreRenderer() {
           });
           ctx.restore();
           ctx.setFont(FONT_SCORE, 10);
+
+          // Tell the placement engine where this staff's lyric rows are (only bars that have lyrics).
+          const rows = Math.max(...lyricQueue.map((q) => q.vk)) + 1;
+          const lyTop = base - 0.75 * 11;
+          const lyBottom = base + (rows - 1) * LYRIC_LINE_H + 0.3 * 11;
+          const lyricCols = new Set(lyricQueue.map((q) => q.col));
+          rowZones.forEach((z) => {
+            if (lyricCols.has(z.measureIndex)) { z.lyricTop = lyTop; z.lyricBottom = lyBottom; }
+          });
         }
       });
 
@@ -2876,6 +2883,7 @@ export default function ScoreRenderer() {
     const GEOM = [
       "x", "y", "width", "height", "noteAreaStart", "noteAreaWidth",
       "staveTopLineY", "staveLineSpacing", "noteX", "beat0X", "endX",
+      "lyricTop", "lyricBottom",
     ];
     setZones(
       SCALE === 1
@@ -2883,6 +2891,9 @@ export default function ScoreRenderer() {
         : allZones.map((z) => {
             const o = { ...z };
             for (const f of GEOM) if (typeof o[f] === "number") o[f] *= SCALE;
+            if (o.beatAnchors) o.beatAnchors = o.beatAnchors.map((a) => ({ beat: a.beat, x: a.x * SCALE }));
+            if (o.noteBoxes)
+              o.noteBoxes = o.noteBoxes.map((b) => ({ x0: b.x0 * SCALE, x1: b.x1 * SCALE, y0: b.y0 * SCALE, y1: b.y1 * SCALE }));
             return o;
           }),
     );
@@ -3493,287 +3504,18 @@ export default function ScoreRenderer() {
       {/* Playback cursor — red vertical line tracking beat position */}
       {cursorStyle && <div ref={playbackCursorElRef} style={cursorStyle} />}
 
-      {/* ── Dynamics overlays ─────────────────────────────────────────── */}
-      {dynamics.map((dyn) => {
-        const z = measureZones.find(
-          (mz) =>
-            mz.partId === dyn.partId && mz.measureIndex === dyn.measureIndex,
-        );
-        if (!z) return null;
-        const noteStart =
-          z.noteAreaStart ?? (dyn.measureIndex === 0 ? z.x + 55 : z.x + 10);
-        const noteWidth =
-          z.noteAreaWidth ?? z.width - (dyn.measureIndex === 0 ? 60 : 15);
-        const part = score.parts.find((p) => p.id === dyn.partId);
-        const beats = measureCapacity(
-          part?.measures[dyn.measureIndex]?.timeSignature,
-        );
-        const px = noteStart + (dyn.beat / beats) * noteWidth;
-        const isSel =
-          selectedMarking?.kind === "dynamic" && selectedMarking?.id === dyn.id;
-        const lane = textLaneIndex.get(dyn.id) || 0;
-        const realSP = z.height / 7;
-        const fontSize = realSP * 2.0; // bigger, clearly legible
-        const gap = aboveBelowGap(z.height);
-        // "top" is the text box's TOP edge, and text renders DOWNWARD from
-        // there — so clearing the staff requires offsetting by the text's own
-        // height too, not just a small gap, or the glyph itself dips into the
-        // staff even though its anchor point is numerically above it.
-        const laneStep = fontSize + gap;
-        return (
-          <div
-            key={dyn.id}
-            onClick={(e) => {
-              e.stopPropagation();
-              selectMarking("dynamic", dyn.id);
-            }}
-            title="Click to select, then press Delete to remove"
-            style={{
-              position: "absolute",
-              left: px - 8,
-              top: z.y - gap - fontSize - lane * laneStep + 50,
-              fontSize,
-              fontStyle: "italic",
-              fontFamily: FONT_SCORE,
-              fontWeight: 800,
-              color: "#1e293b",
-              pointerEvents: "auto",
-              cursor: "pointer",
-              zIndex: 30,
-              whiteSpace: "nowrap",
-              userSelect: "none",
-              padding: "1px 4px",
-              borderRadius: 3,
-              background: isSel ? "rgba(37,99,235,0.15)" : "transparent",
-              outline: isSel ? "1.5px solid #2563eb" : "none",
-            }}
-          >
-            {dyn.value}
-          </div>
-        );
-      })}
-
-      {/* ── Hairpin overlays (crescendo/decrescendo wedges) ────────────── */}
-      {hairpins.map((hp) => {
-        const z1 = measureZones.find(
-          (mz) =>
-            mz.partId === hp.partId && mz.measureIndex === hp.startMeasure,
-        );
-        const z2 =
-          measureZones.find(
-            (mz) =>
-              mz.partId === hp.partId && mz.measureIndex === hp.endMeasure,
-          ) || z1;
-        if (!z1) return null;
-        const beatToX = (z, beat) => {
-          const ns = z.measureIndex === 0 ? z.x + 55 : z.x + 10;
-          const nw = z.width - (z.measureIndex === 0 ? 60 : 15);
-          const part = score.parts.find((p) => p.id === hp.partId);
-          const beats = measureCapacity(
-            part?.measures[z.measureIndex]?.timeSignature,
-          );
-          return ns + (beat / beats) * nw;
-        };
-        const x1 = beatToX(z1, hp.startBeat);
-        const x2 = beatToX(z2, hp.endBeat);
-        const realSP = z1.height / 7;
-        const fontSize = realSP * -4.0;
-        const gap = aboveBelowGap(z1.height); // consistent clearance from staff
-        const y = z1.y - gap - fontSize; // directly above staff (no stacking with dynamics)
-        const mid = realSP * 0.45;
-        const isC = hp.type === "cresc";
-        const isSel =
-          selectedMarking?.kind === "hairpin" && selectedMarking?.id === hp.id;
-        // Draw SVG wedge inline
-        const d = isC
-          ? `M ${x1} ${y} L ${x2} ${y - mid} M ${x1} ${y} L ${x2} ${y + mid}`
-          : `M ${x1} ${y - mid} L ${x2} ${y} M ${x1} ${y + mid} L ${x2} ${y}`;
-        return (
-          <svg
-            key={hp.id}
-            style={{
-              position: "absolute",
-              left: 0,
-              top: 0,
-              width: "100%",
-              height: "100%",
-              pointerEvents: "none",
-              zIndex: 30,
-              overflow: "visible",
-            }}
-          >
-            {/* Wide invisible path for easy clicking */}
-            <path
-              d={d}
-              stroke="transparent"
-              strokeWidth="14"
-              fill="none"
-              style={{ pointerEvents: "stroke", cursor: "pointer" }}
-              onClick={(e) => {
-                e.stopPropagation();
-                selectMarking("hairpin", hp.id);
-              }}
-            />
-            <path
-              d={d}
-              stroke={isSel ? "#2563eb" : "#1e293b"}
-              strokeWidth={(isSel ? 3.4 : 3) * (realSP / 14)}
-              fill="none"
-            />
-          </svg>
-        );
-      })}
-
-      {/* ── Octave line overlays (8va / 8vb) ─────────────────────────────── */}
-      {octaveLines.map((ol) => {
-        const z1 = measureZones.find(
-          (mz) =>
-            mz.partId === ol.partId && mz.measureIndex === ol.startMeasure,
-        );
-        const z2 =
-          measureZones.find(
-            (mz) =>
-              mz.partId === ol.partId && mz.measureIndex === ol.endMeasure,
-          ) || z1;
-        if (!z1) return null;
-        const x1 = z1.noteAreaStart ?? z1.x;
-        const x2 = (z2.noteAreaStart ?? z2.x) + (z2.noteAreaWidth ?? z2.width);
-        const isAbove = ol.type === "8va";
-        const realSP = z1.height / 7;
-        const fontSize = realSP * 2.6;
-        const lineGap = aboveBelowGap(z1.height); // clearance between dashed line and staff
-        // z1.height is the oversized click-zone, NOT the real staff height.
-        // Real staff is exactly 4/7 of click-zone height (STAFF_HEIGHT / STAVE_HEIGHT).
-        const realStaffBottom = z1.y + z1.height * (4 / 3.5);
-        // Dashed line positioned directly above (8va) or below (8vb) the staff
-        const lineY = isAbove ? z1.y - lineGap : realStaffBottom + lineGap;
-        // Text sits on the far side of the line from the staff
-        const textTop = isAbove ? lineY - fontSize : lineY;
-        const isSel =
-          selectedMarking?.kind === "octaveLine" &&
-          selectedMarking?.id === ol.id;
-        const color = isSel ? "#2563eb" : "#1e293b";
-        return (
-          <div
-            key={ol.id}
-            style={{
-              position: "absolute",
-              left: 0,
-              top: 0,
-              pointerEvents: "none",
-              zIndex: 30,
-            }}
-          >
-            <div
-              onClick={(e) => {
-                e.stopPropagation();
-                selectMarking("octaveLine", ol.id);
-              }}
-              title="Click to select, then press Delete to remove"
-              style={{
-                position: "absolute",
-                left: x1,
-                top: textTop,
-                fontSize,
-                fontStyle: "italic",
-                fontFamily: FONT_SCORE,
-                fontWeight: 800,
-                color,
-                whiteSpace: "nowrap",
-                pointerEvents: "auto",
-                cursor: "pointer",
-                padding: "0 3px",
-                background: isSel ? "rgba(37,99,235,0.15)" : "transparent",
-                borderRadius: 3,
-              }}
-            >
-              {ol.type}
-            </div>
-            <svg
-              style={{
-                position: "absolute",
-                left: 0,
-                top: 0,
-                overflow: "visible",
-              }}
-              width="1"
-              height="1"
-            >
-              <line
-                x1={x1 + 26 * (realSP / 14)}
-                y1={lineY}
-                x2={x2}
-                y2={lineY}
-                stroke={color}
-                strokeWidth={1.6 * (realSP / 14)}
-                strokeDasharray="4,3"
-              />
-              <line
-                x1={x2}
-                y1={lineY}
-                x2={x2}
-                y2={lineY + (isAbove ? 6 : -6) * (realSP / 14)}
-                stroke={color}
-                strokeWidth={1.6 * (realSP / 14)}
-              />
-            </svg>
-          </div>
-        );
-      })}
-
-      {/* ── Staff text overlays ────────────────────────────────────────── */}
-      {(score.staffTexts || EMPTY_ARR).map((st) => {
-        const z = measureZones.find(
-          (mz) =>
-            mz.partId === st.partId && mz.measureIndex === st.measureIndex,
-        );
-        if (!z) return null;
-        const ns = z.measureIndex === 0 ? z.x + 55 : z.x + 10;
-        const nw = z.width - (z.measureIndex === 0 ? 60 : 15);
-        const part = score.parts.find((p) => p.id === st.partId);
-        const beats = measureCapacity(
-          part?.measures[st.measureIndex]?.timeSignature,
-        );
-        const px = ns + (st.beat / beats) * nw;
-        const isSel =
-          selectedMarking?.kind === "staffText" &&
-          selectedMarking?.id === st.id;
-        const lane = textLaneIndex.get(st.id) || 0;
-        const realSP = z.height / 7;
-        const fontSize = realSP * 2.0;
-        const gap = aboveBelowGap(z.height);
-        const laneStep = fontSize + gap - 15;
-        return (
-          <div
-            key={st.id}
-            onClick={(e) => {
-              e.stopPropagation();
-              selectMarking("staffText", st.id);
-            }}
-            title="Click to select, then press Delete to remove"
-            style={{
-              position: "absolute",
-              left: px,
-              top: z.y - gap - fontSize - lane * laneStep + 50,
-              fontSize,
-              fontFamily: FONT_SCORE,
-              fontWeight: 800,
-              color: isSel ? "#2563eb" : "#374151",
-              pointerEvents: "auto",
-              cursor: "pointer",
-              zIndex: 30,
-              whiteSpace: "nowrap",
-              fontStyle: "italic",
-              padding: "1px 4px",
-              borderRadius: 3,
-              background: isSel ? "rgba(37,99,235,0.15)" : "transparent",
-              outline: isSel ? "1.5px solid #2563eb" : "none",
-            }}
-          >
-            {st.text}
-          </div>
-        );
-      })}
+      {/* Dynamics, hairpins, octave lines and staff text: placed by src/layout/placement.js
+          (staff-space based, collision-aware, draggable). */}
+      <MarkingsLayer
+        zones={zones}
+        score={score}
+        selectedMarking={selectedMarking}
+        onSelect={selectMarking}
+        onOffset={setMarkingOffset}
+        onPlacement={setMarkingPlacement}
+        rootRef={rootRef}
+        debug={showPlacementDebug}
+      />
     </div>
   );
 }

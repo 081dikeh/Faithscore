@@ -150,3 +150,21 @@ test('a manual drag onto another marking is reported as a collision, not hidden'
   const r = run({ dynamics: [dyn('a', 'p', 1), dyn('b', 'p', 3, { offset: { x: -12, y: 0 } })] }, [zone()], { isVocal: () => true })
   assert.ok(r.diagnostics.some((d) => d.type === 'collision'))
 })
+
+test('mp < f > pp: hairpins sit BESIDE their dynamics on one row — no collision, no cascade upward', () => {
+  const r = run({
+    dynamics: [dyn('a', 'mp', 0), dyn('b', 'f', 2), dyn('c', 'pp', 3)],
+    hairpins: [
+      { id: 'h1', partId: 'p', startMeasure: 0, startBeat: 0, endMeasure: 0, endBeat: 2, type: 'cresc' },
+      { id: 'h2', partId: 'p', startMeasure: 0, startBeat: 2, endMeasure: 0, endBeat: 3, type: 'decresc' },
+    ],
+  }, [zone()], { isVocal: () => true })
+  assert.equal(r.diagnostics.length, 0)
+  const shifts = r.items.map((i) => i.pieces[0].diag.autoShiftSp)
+  assert.ok(shifts.every((v) => Math.abs(v - shifts[0]) < 1e-6), 'one shared level')
+  assert.ok(Math.abs(shifts[0]) < 1.5, 'did not run away from the staff: ' + shifts[0])
+  const dynA = r.byId.get('a').pieces[0].box, dynB = r.byId.get('b').pieces[0].box
+  const h1 = r.byId.get('h1').pieces[0].box
+  assert.ok(h1.x0 >= dynA.x1 + 0.45 * SP - 0.01, 'starts after mp (0.5 sp)')
+  assert.ok(h1.x1 <= dynB.x0 - 0.45 * SP + 0.01, 'ends before f (0.5 sp)')
+})

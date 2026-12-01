@@ -914,6 +914,7 @@ export default function App() {
   const toggleSlurStart = useScoreStore((s) => s.toggleSlurStart);
   const toggleSlurEnd = useScoreStore((s) => s.toggleSlurEnd);
   const zoom = useScoreStore((s) => s.zoom);
+  const showPlacementDebug = useScoreStore((s) => s.showPlacementDebug);
   const setZoom = useScoreStore((s) => s.setZoom);
   const _undoStack = useScoreStore((s) => s._undoStack);
   const getSelectedNote = useScoreStore((s) => s.getSelectedNote);
@@ -2293,6 +2294,13 @@ export default function App() {
                   label="Show sol-fa above staff"
                   checked={!!score.showSolfaAbove}
                   onClick={() => useScoreStore.getState().toggleSolfaAbove()}
+                />
+                <CheckItem
+                  label="Show placement diagnostics"
+                  checked={!!showPlacementDebug}
+                  onClick={() =>
+                    useScoreStore.getState().setShowPlacementDebug(!showPlacementDebug)
+                  }
                 />
                 <CheckItem
                   label="Automatic layout (fit to width)"
