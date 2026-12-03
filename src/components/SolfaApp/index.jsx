@@ -567,6 +567,23 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
       const tag = e.target.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
+      // A selected mark / navigation marker (D.C., Fine, segno, dynamics …): Delete removes it,
+      // Escape deselects it. Checked first so Delete never removes a note by mistake.
+      {
+        const st = useSolfaStore.getState();
+        const sm = st.selectedMarking;
+        if (sm && (e.key === "Delete" || e.key === "Backspace")) {
+          e.preventDefault();
+          if (sm.kind === "nav") st.removeNavigationMarker(sm.id);
+          else st.removeMark(sm.id);
+          st.clearMarkingSelection();
+          return;
+        }
+        if (sm && e.key === "Escape") {
+          st.clearMarkingSelection();
+          return;
+        }
+      }
       if (e.key === "Escape") {
         setInputMode("select");
         clearSlurStart();

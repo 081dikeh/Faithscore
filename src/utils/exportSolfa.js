@@ -315,11 +315,11 @@ function findSolfaSystemTops(svg) {
 }
 
 // How far above a system's top barline a page slice starts, so things drawn
-// just above the staff (Segno/Coda symbols, measure numbers, verse labels)
-// are not cut off. The gap between systems is ~60 units; the previous
-// system's below-staff text (To Coda, D.S. al Coda, Fine ...) needs ~20, so
-// the boundary between two systems is placed this far above the next one.
-const SOLFA_SLICE_PAD = 26
+// just above the staff (Segno/Coda symbols, D.C./D.S./Fine labels — which now sit above the
+// bar, even above a numbered-ending bracket — measure numbers, verse labels) are not cut off.
+// Nothing hangs below the staff any more, so the boundary between two systems is placed this
+// far above the next one.
+const SOLFA_SLICE_PAD = 36
 
 // Groups system top-positions into page-sized chunks (SVG coordinate units).
 function paginateSolfaSystems(sysTops, totalH, usableFirstUnits, usableRestUnits) {

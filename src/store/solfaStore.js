@@ -44,6 +44,7 @@
 
 import { create } from 'zustand'
 import { withNoteLyric, splitLyricText, resolveVerses, nextVerseNumber } from '../utils/lyricVerses.js'
+import { tileSlots } from '../utils/solfaBeat.js'
 
 export const SOLFA_SEMITONES = {d:0,de:1,r:2,ri:3,m:4,f:5,fe:6,s:7,se:8,l:9,ta:10,t:11}
 // Full 12-semitone chromatic cycle, derived from SOLFA_SEMITONES itself
@@ -348,6 +349,51 @@ export function beatRemaining(beat) {
   return 4 - beatUsed(beat?.events||[])
 }
 
+// Change one event's length inside a beat. Pure: returns the beat's new events, or null when
+// nothing should change (same length, a triplet beat, no room, or a note is in the way).
+//
+//   · a REST re-tiles its empty span into slots of the new size, so choosing Half on an empty beat
+//     gives two half slots (the dot appears), Quarter gives four, ¾ gives ¾ + ¼ — and each slot
+//     can then be filled, or left empty;
+//   · a NOTE / SUSTAIN grows over the empty slots after it (never over another note) and, when it
+//     shrinks, the freed time becomes empty slots of the new size.
+export function retimeEvent(events, idx, newDur) {
+  const evs = events || []
+  const ev = evs[idx]
+  if (!ev || !(newDur >= 1 && newDur <= 4) || ev.duration === newDur) return null
+  if (evs.some(e => e.tuplet)) return null
+  const rest = (d) => makeEvent('rest', d)
+  const before = evs.slice(0, idx)
+  const start = before.reduce((a, e) => a + e.duration, 0)
+  const after = evs.slice(idx + 1)
+
+  if (ev.type === 'rest') {
+    let span = ev.duration, j = 0
+    while (span < newDur && j < after.length && after[j].type === 'rest') { span += after[j].duration; j++ }
+    if (span < newDur) return null
+    const slots = [newDur, ...tileSlots(span - newDur, newDur)]
+    return [...before, ...slots.map((d, k) => k === 0 ? { ...ev, duration: d } : rest(d)), ...after.slice(j)]
+  }
+
+  const oldEnd = start + ev.duration, newEnd = start + newDur
+  if (newEnd > 4) return null
+  if (newDur < ev.duration) {
+    return [...before, { ...ev, duration: newDur }, ...tileSlots(oldEnd - newEnd, newDur).map(rest), ...after]
+  }
+  // grow: swallow the empty slots in the way, but stop at a note
+  let cursor = oldEnd, j = 0
+  const tail = []
+  while (cursor < newEnd && j < after.length) {
+    const nx = after[j]
+    if (nx.type !== 'rest') return null
+    const nxEnd = cursor + nx.duration
+    if (nxEnd > newEnd) tail.push(rest(nxEnd - newEnd))
+    cursor = nxEnd; j++
+  }
+  if (cursor < newEnd) return null
+  return [...before, { ...ev, duration: newDur }, ...tail, ...after.slice(j)]
+}
+
 // ── STORE ────────────────────────────────────────────────────────────────────
 export const useSolfaStore = create((set,get) => ({
   score:              buildEmptySolfaScore(),
@@ -359,6 +405,10 @@ export const useSolfaStore = create((set,get) => ({
   selectedDuration:   4,      // quarter-units: 4=whole, 3=3/4, 2=half, 1=quarter
   selectedOctave:     0,
   _undoStack:         [],
+
+  // A selected mark (tempo / dynamic / expression text) or navigation marker (D.C., D.S., Fine,
+  // segno, coda, verse tag): { kind: 'mark' | 'nav', id } | null — it can be dragged or deleted.
+  selectedMarking:    null,
 
   // Slur placement state
   slurStart:          null,   // { partId, measureIdx, beatIdx, eventIdx } | null
@@ -478,7 +528,7 @@ export const useSolfaStore = create((set,get) => ({
 
   removeMark: (markId) => {
     get()._snapshot()
-    set(s => ({ score: { ...s.score, marks: (s.score.marks||[]).filter(m => m.id !== markId) } }))
+    set(s => ({ score: { ...s.score, marks: (s.score.marks||[]).filter(m => m.id !== markId) }, selectedMarking: s.selectedMarking?.id === markId ? null : s.selectedMarking }))
   },
 
   // ── Lyric layout system ────────────────────────────────────────────────────
@@ -631,7 +681,7 @@ export const useSolfaStore = create((set,get) => ({
 
   removeNavigationMarker: (markerId) => {
     get()._snapshot()
-    set(s => ({ score: { ...s.score, navigationMarkers: (s.score.navigationMarkers||[]).filter(m => m.id !== markerId) } }))
+    set(s => ({ score: { ...s.score, navigationMarkers: (s.score.navigationMarkers||[]).filter(m => m.id !== markerId) }, selectedMarking: s.selectedMarking?.id === markerId ? null : s.selectedMarking }))
   },
 
   toggleInstrumentalMeasure: (measureIdx) => {
@@ -653,7 +703,23 @@ export const useSolfaStore = create((set,get) => ({
   selectEvent: (partId,measureIdx,beatIdx,eventIdx) => set({
     selectedPartId:partId, selectedMeasureIdx:measureIdx,
     selectedBeatIdx:beatIdx, selectedEventIdx:eventIdx,
+    selectedMarking:null,
   }),
+
+  // ── Marks & navigation markers: select / drag ───────────────────────────────
+  selectMarking: (kind, id) => set({ selectedMarking: { kind, id } }),
+  clearMarkingSelection: () => set({ selectedMarking: null }),
+  // offset = { x, y } in score pixels, added to the automatic position; null puts it back.
+  setMarkingOffset: (kind, id, offset) => {
+    const key = kind === 'nav' ? 'navigationMarkers' : kind === 'mark' ? 'marks' : null
+    if (!key || !(get().score[key] || []).some(m => m.id === id)) return
+    get()._snapshot()
+    set(s => ({ score: { ...s.score, [key]: (s.score[key] || []).map(m => {
+      if (m.id !== id) return m
+      const { offset: _o, ...rest } = m
+      return offset ? { ...rest, offset: { x: +offset.x || 0, y: +offset.y || 0 } } : rest
+    }) } }))
+  },
   clearSelection: () => set({
     selectedPartId:null,selectedMeasureIdx:null,selectedBeatIdx:null,selectedEventIdx:null,
   }),
@@ -880,43 +946,13 @@ export const useSolfaStore = create((set,get) => ({
 
   // Change the duration of a selected event
   changeEventDuration: (partId,measureIdx,beatIdx,eventIdx,newDuration) => {
+    const cur = get().score.parts.find(p=>p.id===partId)?.measures?.[measureIdx]?.beats?.[beatIdx]
+    const next = retimeEvent(cur?.events, eventIdx, newDuration)
+    if (!next) return
     get()._snapshot()
-    set(s=>{
-      const parts=s.score.parts.map(p=>{
-        if (p.id!==partId) return p
-        const measures=p.measures.map((m,mi)=>{
-          if (mi!==measureIdx) return m
-          const beats=m.beats.map((b,bi)=>{
-            if (bi!==beatIdx) return b
-            const events=[...b.events]
-            if (eventIdx>=events.length) return b
-            const ev=events[eventIdx]
-            const oldDur=ev.duration
-            const delta=newDuration-oldDur
-            // Can we extend? Check remaining space
-            const used=beatUsed(events)
-            if (used+delta>4) return b  // no room
-            if (newDuration<1) return b // min 1 quarter
-
-            const updated={...ev,duration:newDuration}
-            events[eventIdx]=updated
-            // Adjust trailing rest if needed
-            if (delta!==0) {
-              // Rebuild: after this event, fill remainder with rests
-              const before=events.slice(0,eventIdx+1)
-              const usedBefore=before.reduce((s,e)=>s+e.duration,0)
-              const remaining=4-usedBefore
-              if (remaining>0) before.push(makeEvent('rest',remaining))
-              return {...b,events:before}
-            }
-            return {...b,events}
-          })
-          return {...m,beats}
-        })
-        return {...p,measures}
-      })
-      return {score:{...s.score,parts}}
-    })
+    set(s=>({score:{...s.score,parts:s.score.parts.map(p=>p.id!==partId?p:{...p,
+      measures:p.measures.map((m,mi)=>mi!==measureIdx?m:{...m,
+        beats:m.beats.map((b,bi)=>bi!==beatIdx?b:{...b,events:next})})})}}))
   },
 
   // Change octave of selected event

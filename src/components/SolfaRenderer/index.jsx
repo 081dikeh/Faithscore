@@ -43,6 +43,7 @@ import {
   wrapLyricBlock,
 } from "../../utils/lyricVerses";
 import { FONT_SCORE } from "../../fonts/fonts";
+import { beatSuffixes } from "../../utils/solfaBeat";
 
 const FONT = FONT_SCORE;
 const NOTE_SZ = 14;
@@ -104,29 +105,59 @@ function getPrefix(offset) {
   return "";
 }
 
-// Suffix string for event of `duration` starting at `offset`
-// `isLast` = true if this is the last event in the beat
-function getSuffix(offset, duration, isLast) {
-  const end = offset + duration;
-  // If fills to beat end, or is the last event, no suffix
-  if (end >= 4 || isLast) return "";
-  if (duration === 3) return ".,";
-  if (duration === 2) return ".";
-  if (duration === 1) return ",";
-  return "";
+// The subdivision marks between events (, . .,) come from beatSuffixes() in utils/solfaBeat.js:
+// they depend on where the NEXT event starts, and are drawn after rests too, so an empty half
+// beat still shows its dot.
+
+// ── Marks & navigation markers: drag / select ───────────────────────────────
+// Each one is wrapped in its own <g>. While dragging only that node is moved (a transform on the
+// wrapper, no re-layout); on release the offset is committed ONCE to the store and the temporary
+// transform dropped. A click without movement just selects it.
+function beginMarkingDrag(e, kind, id, base) {
+  if (e.button != null && e.button !== 0) return;
+  e.stopPropagation();
+  useSolfaStore.getState().selectMarking(kind, id);
+  const el = e.currentTarget;
+  const ctm = el.ownerSVGElement?.getScreenCTM?.();
+  const k = ctm && ctm.a ? 1 / ctm.a : 1; // screen px → svg units (the editor may be scaled)
+  const sx = e.clientX, sy = e.clientY;
+  let dx = 0, dy = 0, moved = false;
+  const move = (ev) => {
+    dx = (ev.clientX - sx) * k;
+    dy = (ev.clientY - sy) * k;
+    if (!moved && Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+    if (moved) el.setAttribute("transform", `translate(${dx} ${dy})`);
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    el.removeAttribute("transform");
+    if (moved) {
+      const r = (v) => Math.round(v * 2) / 2; // half-pixel steps
+      useSolfaStore.getState().setMarkingOffset(kind, id, { x: r(base.x + dx), y: r(base.y + dy) });
+    }
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
 }
 
-// Triplet-aware wrapper: a triplet member (3 equal parts of one beat,
-// tagged via ev.tuplet) is separated from its siblings with the same
-// comma used for a normal quarter-beat subdivision — not a special
-// character. The "3" bracket above the group is what marks it as a
-// triplet, not the separator itself.
-function getEventSuffix(ev, offset, duration, isLast) {
-  if (ev?.tuplet) {
-    const end = offset + duration;
-    return end >= 4 - 0.01 || isLast ? "" : ",";
-  }
-  return getSuffix(offset, duration, isLast);
+// Frame + delete button drawn around the selected marking. Screen-only: stripped from exports.
+function MarkingSelection({ x, y, w, h, onRemove }) {
+  return (
+    <g data-export-skip="1">
+      <rect x={x - 2} y={y - 2} width={w + 4} height={h + 4} fill="rgba(37,99,235,0.08)"
+        stroke="#2563eb" strokeWidth={1} strokeDasharray="3,2" rx={2} style={{ pointerEvents: "none" }} />
+      <g transform={`translate(${x + w + 4}, ${y - 4})`} style={{ cursor: "pointer" }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => { e.stopPropagation(); onRemove(); }}>
+        <title>Delete</title>
+        <circle r={6} fill="#ef4444" />
+        <path d="M -2.4 -2.4 L 2.4 2.4 M 2.4 -2.4 L -2.4 2.4" stroke="#fff" strokeWidth={1.4} strokeLinecap="round" />
+      </g>
+    </g>
+  );
 }
 
 function measureWidth(measure, slashSet) {
@@ -138,11 +169,11 @@ function measureWidth(measure, slashSet) {
     const events = beat?.events || [];
     let beatW = 0;
     let offset = 0;
+    const sufs = beatSuffixes(events);
     events.forEach((ev, ei) => {
       const isRest = ev.type === "rest";
-      const isLast = ei === events.length - 1;
       const pre = isRest ? "" : getPrefix(offset);
-      const suf = isRest ? "" : getEventSuffix(ev, offset, ev.duration, isLast);
+      const suf = sufs[ei];
       beatW += pre.length * SYM_W + ev.duration * QW + suf.length * SYM_W;
       offset += ev.duration;
     });
@@ -186,11 +217,11 @@ function lyricTextWidth(text) {
 function beatCells(beat, lyricNeed) {
   const events = beat?.events || [];
   let offset = 0;
+  const sufs = beatSuffixes(events);
   return events.map((ev, ei) => {
     const isRest = ev.type === "rest";
-    const isLast = ei === events.length - 1;
     const pre = isRest ? "" : getPrefix(offset);
-    const suf = isRest ? "" : getEventSuffix(ev, offset, ev.duration, isLast);
+    const suf = sufs[ei];
     const preN = pre.length * SYM_W;
     const sufN = suf.length * SYM_W;
     let bodyN = ev.duration * QW;
@@ -443,6 +474,7 @@ const SolfaRenderer = forwardRef(function SolfaRenderer(
             requestAnimationFrame(() => {
               const svg = svgNodeRef.current;
               const clone = svg ? svg.cloneNode(true) : null;
+              clone?.querySelectorAll?.("[data-export-skip]").forEach((n) => n.remove()); // selection frames, delete buttons
               exportingRef.current = false;
               setSvgW(original);
               resolve(clone);
@@ -474,6 +506,8 @@ const SolfaRenderer = forwardRef(function SolfaRenderer(
   const removeTie = useSolfaStore((s) => s.removeTie);
   const removeMark = useSolfaStore((s) => s.removeMark);
   const removeNavigationMarker = useSolfaStore((s) => s.removeNavigationMarker);
+  const selectedMarking = useSolfaStore((s) => s.selectedMarking);
+  const setMarkingOffset = useSolfaStore((s) => s.setMarkingOffset);
   const setTextBar = useSolfaStore((s) => s.setTextBar);
 
   // Map of "partId:measureIdx:beatIdx:eventIdx" → {cx, bottomY} for slur drawing
@@ -959,11 +993,11 @@ const SolfaRenderer = forwardRef(function SolfaRenderer(
 
             let offset = 0;
             let tripletBracketStartX = null; // tracks span of a triplet group for its "3" bracket
+            const beatSufs = beatSuffixes(events);
             events.forEach((ev, ei) => {
               const isNote = ev.type === "note";
               const isHold = ev.type === "sustain";
               const isRest = ev.type === "rest";
-              const isLastEv = ei === events.length - 1;
               const isSel =
                 part.id === selectedPartId &&
                 col === selectedMeasureIdx &&
@@ -971,9 +1005,7 @@ const SolfaRenderer = forwardRef(function SolfaRenderer(
                 ei === selectedEventIdx;
 
               const pre = isRest ? "" : getPrefix(offset);
-              const suf = isRest
-                ? ""
-                : getEventSuffix(ev, offset, ev.duration, isLastEv);
+              const suf = beatSufs[ei];
               const cell = beatCellList[ei];
               const preW = cell.preN * sc3;
               const bodyW = cell.bodyN * sc3;
@@ -1656,6 +1688,9 @@ const SolfaRenderer = forwardRef(function SolfaRenderer(
       }
 
       // ── Navigation markers for this system ──────────────────────────────────
+      // Several markers on the same bar (e.g. Segno + Fine + D.C.) flow left to right from the
+      // bar's start instead of printing on top of each other; the user can still drag them.
+      const navFlowX = new Map();
       (score.navigationMarkers || []).forEach((mk) => {
         const ci = lineCols.indexOf(mk.atMeasure);
         if (ci === -1) return;
@@ -1664,70 +1699,87 @@ const SolfaRenderer = forwardRef(function SolfaRenderer(
           mk.beatIdx != null
             ? eventPosMap.current[`${mk.partId || parts[0]?.id}:${mk.atMeasure}:${mk.beatIdx}:${mk.eventIdx || 0}`]
             : null;
-        const mx = notePos ? notePos.cx - 8 : colXs[ci] + 4;
         const isVerseTag = mk.type === "verse-label";
+        const flows = !notePos && !isVerseTag;
+        const mx = notePos ? notePos.cx - 8 : flows ? (navFlowX.get(mk.atMeasure) ?? colXs[ci] + 4) : colXs[ci] + 4;
 
         // Segno / Coda are drawn as vector symbols above the system, not as
         // text: U+1D10B / U+1D10C aren't in the score's serif font, so as
         // <text> they render as nothing at all.
+        const off = mk.offset || { x: 0, y: 0 };
+        const isSelMk = selectedMarking?.kind === "nav" && selectedMarking.id === mk.id;
+        const dragProps = {
+          "data-marking": mk.id,
+          style: { cursor: "grab", touchAction: "none" },
+          onPointerDown: (e) => beginMarkingDrag(e, "nav", mk.id, off),
+          onDoubleClick: (e) => { e.stopPropagation(); setMarkingOffset("nav", mk.id, null); },
+        };
+        const underVolta = (score.voltas || []).some(
+          (v) => mk.atMeasure >= v.startMeasure && mk.atMeasure <= v.endMeasure,
+        );
+        const title = `${mk.type === "segno" ? "Segno" : mk.type === "coda" ? "Coda" : mk.label} — drag to move, double-click to reset`;
+
         if (mk.type === "segno" || mk.type === "coda") {
-          const underVolta = (score.voltas || []).some(
-            (v) => mk.atMeasure >= v.startMeasure && mk.atMeasure <= v.endMeasure,
-          );
           const gy = lineTop - 22 - (underVolta ? 18 : 0); // top of a ~18px-tall symbol box
+          if (flows) navFlowX.set(mk.atMeasure, mx + 26);
           elems.push(
-            <g
-              key={`navmk-${mk.id}`}
-              transform={`translate(${mx + 2}, ${gy})`}
-              style={{ cursor: "pointer" }}
-              onClick={(e) => {
-                e.stopPropagation();
-                removeNavigationMarker(mk.id);
-              }}
-            >
-              <title>{mk.type === "segno" ? "Segno" : "Coda"} (click to remove)</title>
-              <rect x={-2} y={-2} width={20} height={22} fill="transparent" />
-              {mk.type === "segno" ? (
-                <g fill="none" stroke="#1d4ed8" strokeLinecap="round">
-                  <path
-                    d="M 11,2.5 C 11,-0.5 4,-0.5 4,4 C 4,8.5 11,9.5 11,14 C 11,18.5 3.5,18.5 3.5,15.5"
-                    strokeWidth={1.7}
-                  />
-                  <line x1={13} y1={1} x2={2} y2={17} strokeWidth={1.3} />
-                  <circle cx={1.8} cy={5.5} r={1.1} fill="#1d4ed8" stroke="none" />
-                  <circle cx={13.2} cy={12.5} r={1.1} fill="#1d4ed8" stroke="none" />
-                </g>
-              ) : (
-                <g fill="none" stroke="#1d4ed8" strokeWidth={1.5} strokeLinecap="round">
-                  <circle cx={8} cy={9} r={5.2} />
-                  <line x1={8} y1={0} x2={8} y2={18} />
-                  <line x1={-1} y1={9} x2={17} y2={9} />
-                </g>
-              )}
+            <g key={`navmk-${mk.id}`} {...dragProps}>
+              <title>{title}</title>
+              <g transform={`translate(${mx + 2 + off.x}, ${gy + off.y})`}>
+                <rect x={-2} y={-2} width={20} height={22} fill="transparent" />
+                {mk.type === "segno" ? (
+                  <g fill="none" stroke="#1d4ed8" strokeLinecap="round">
+                    <path
+                      d="M 11,2.5 C 11,-0.5 4,-0.5 4,4 C 4,8.5 11,9.5 11,14 C 11,18.5 3.5,18.5 3.5,15.5"
+                      strokeWidth={1.7}
+                    />
+                    <line x1={13} y1={1} x2={2} y2={17} strokeWidth={1.3} />
+                    <circle cx={1.8} cy={5.5} r={1.1} fill="#1d4ed8" stroke="none" />
+                    <circle cx={13.2} cy={12.5} r={1.1} fill="#1d4ed8" stroke="none" />
+                  </g>
+                ) : (
+                  <g fill="none" stroke="#1d4ed8" strokeWidth={1.5} strokeLinecap="round">
+                    <circle cx={8} cy={9} r={5.2} />
+                    <line x1={8} y1={0} x2={8} y2={18} />
+                    <line x1={-1} y1={9} x2={17} y2={9} />
+                  </g>
+                )}
+                {isSelMk && (
+                  <MarkingSelection x={-2} y={-2} w={20} h={22} onRemove={() => removeNavigationMarker(mk.id)} />
+                )}
+              </g>
             </g>,
           );
           return;
         }
 
+        // Text markers (D.C., D.S., Fine, To Coda, verse tags …) sit ABOVE the bar. Under a
+        // numbered ending they go above its bracket; elsewhere just above the notes' headroom.
+        const tx = (notePos ? notePos.cx : mx) + off.x;
+        const ty = (isVerseTag ? lineTop - 3 : underVolta ? lineTop - 28 : lineTop - 14) + off.y;
+        const tw = lyricTextWidth(mk.label) * (10.5 / LYR_SZ) * 1.15;
+        const tx0 = notePos ? tx - tw / 2 : tx;
+        if (flows) navFlowX.set(mk.atMeasure, mx + tw + 10);
         elems.push(
-          <text
-            key={`navmk-${mk.id}`}
-            x={notePos ? notePos.cx : mx}
-            textAnchor={notePos ? "middle" : "start"}
-            y={isVerseTag ? lineTop - 3 : lineBottom + 13}
-            fontFamily={FONT}
-            fontSize={10.5}
-            fontWeight={700}
-            fontStyle={isVerseTag ? "normal" : "italic"}
-            fill={isVerseTag ? "#b45309" : "#1d4ed8"}
-            style={{ cursor: "pointer" }}
-            onClick={(e) => {
-              e.stopPropagation();
-              removeNavigationMarker(mk.id);
-            }}
-          >
-            {mk.label}
-          </text>,
+          <g key={`navmk-${mk.id}`} {...dragProps}>
+            <title>{title}</title>
+            <rect x={tx0 - 2} y={ty - 11} width={tw + 4} height={15} fill="transparent" />
+            <text
+              x={tx}
+              textAnchor={notePos ? "middle" : "start"}
+              y={ty}
+              fontFamily={FONT}
+              fontSize={10.5}
+              fontWeight={700}
+              fontStyle={isVerseTag ? "normal" : "italic"}
+              fill={isVerseTag ? "#b45309" : "#1d4ed8"}
+            >
+              {mk.label}
+            </text>
+            {isSelMk && (
+              <MarkingSelection x={tx0} y={ty - 10} w={tw} h={13} onRemove={() => removeNavigationMarker(mk.id)} />
+            )}
+          </g>,
         );
       });
 
@@ -1900,24 +1952,36 @@ const SolfaRenderer = forwardRef(function SolfaRenderer(
         beatPosMap.current[`${mk.partId}:${mk.measureIdx}:${mk.beatIdx}`];
       if (!pos) return;
       const isDynamic = mk.kind === "dynamic";
+      const off = mk.offset || { x: 0, y: 0 };
+      const isSelMk = selectedMarking?.kind === "mark" && selectedMarking.id === mk.id;
+      const mx0 = pos.x + off.x;
+      const my0 = pos.rowY - NOTE_SZ - 6 + off.y;
+      const mw = lyricTextWidth(mk.value) * (10.5 / LYR_SZ) * 1.15;
       elems.push(
-        <text
+        <g
           key={`mark-${mk.id}`}
-          x={pos.x}
-          y={pos.rowY - NOTE_SZ - 6}
-          fontFamily={FONT}
-          fontSize={10.5}
-          fontWeight={700}
-          fontStyle={isDynamic ? "normal" : "italic"}
-          fill={isDynamic ? "#111827" : "#7c3aed"}
-          style={{ cursor: "pointer" }}
-          onClick={(e) => {
-            e.stopPropagation();
-            removeMark(mk.id);
-          }}
+          data-marking={mk.id}
+          style={{ cursor: "grab", touchAction: "none" }}
+          onPointerDown={(e) => beginMarkingDrag(e, "mark", mk.id, off)}
+          onDoubleClick={(e) => { e.stopPropagation(); setMarkingOffset("mark", mk.id, null); }}
         >
-          {mk.value}
-        </text>,
+          <title>{`${mk.value} — drag to move, double-click to reset`}</title>
+          <rect x={mx0 - 2} y={my0 - 11} width={mw + 4} height={15} fill="transparent" />
+          <text
+            x={mx0}
+            y={my0}
+            fontFamily={FONT}
+            fontSize={10.5}
+            fontWeight={700}
+            fontStyle={isDynamic ? "normal" : "italic"}
+            fill={isDynamic ? "#111827" : "#7c3aed"}
+          >
+            {mk.value}
+          </text>
+          {isSelMk && (
+            <MarkingSelection x={mx0} y={my0 - 10} w={mw} h={13} onRemove={() => removeMark(mk.id)} />
+          )}
+        </g>,
       );
     });
 
@@ -1938,6 +2002,7 @@ const SolfaRenderer = forwardRef(function SolfaRenderer(
     hoveredLyricId,
     svgW,
     lyricsMode,
+    selectedMarking,
   ]);
 
   // ── Playback cursor — red vertical line tracking beat position ─────────────
