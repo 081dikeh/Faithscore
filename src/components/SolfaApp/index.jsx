@@ -146,15 +146,19 @@ function PlaybackSeekBar({
   onBeat,
   getCurrentSec,
   getTotalSecs,
-  seekToBeat,
-  displayTempo,
+  seekToSec,
+  previewSec,
+  seekByBeats,
+  seekByBars,
 }) {
   const curLabelRef = useRef(null);
   const totLabelRef = useRef(null);
+  const scrubbing = useRef(false); // true while the thumb is held: the bar must not fight the user
 
   useEffect(() => {
     if (!onBeat) return;
     const update = () => {
+      if (scrubbing.current) return;
       const cur = getCurrentSec();
       const tot = getTotalSecs();
       if (seekBarRef.current) {
@@ -169,6 +173,13 @@ function PlaybackSeekBar({
     update();
     return onBeat(update);
   }, [onBeat, getCurrentSec, getTotalSecs, seekBarRef]);
+
+  // Dragging only previews (cursor + time); the audio is re-aimed once, when the thumb is let go.
+  const endScrub = (e) => {
+    if (!scrubbing.current) return;
+    scrubbing.current = false;
+    seekToSec(Number(e.currentTarget.value));
+  };
 
   return (
     <div style={{ flex: 1, display: "flex", alignItems: "center", gap: 8 }}>
@@ -188,12 +199,29 @@ function PlaybackSeekBar({
         type="range"
         min={0}
         max={1}
-        step={0.1}
+        step={0.05}
         defaultValue={0}
-        onChange={async (e) => {
+        title="Drag to move the playback position · ←/→ while playing: 1 beat · Alt+←/→: 1 beat · Alt+Shift+←/→: 1 bar · Home: start"
+        onPointerDown={() => { scrubbing.current = true; }}
+        onPointerUp={endScrub}
+        onPointerCancel={endScrub}
+        onChange={(e) => {
           const sec = Number(e.target.value);
-          const bpm = displayTempo;
-          await seekToBeat(sec / (60 / bpm));
+          if (curLabelRef.current) curLabelRef.current.textContent = formatTime(sec);
+          if (scrubbing.current) previewSec(sec);
+          else seekToSec(sec); // a click on the track, or the slider's own keys
+        }}
+        onKeyDown={(e) => {
+          // On the focused slider the arrows move the position by beats/bars, not by 0.05 s.
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
+            e.preventDefault();
+            const dir = e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 1;
+            if (e.shiftKey) seekByBars(dir);
+            else seekByBeats(dir);
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            seekToSec(0);
+          }
         }}
         style={{
           flex: 1,
@@ -309,6 +337,10 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
     pause,
     stop,
     seekToBeat,
+    seekToSec,
+    previewSec,
+    seekByBeats,
+    seekByBars,
     setTempo: setPbTempo,
     toggleMetronome,
     toggleLoop,
@@ -333,6 +365,10 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
   const [looping, setLooping] = useState(false);
   const [tempoOverride, setTempoOverride] = useState("");
   const seekBarRef = useRef(null);
+  // The key handler below is not re-created on every score edit, so it reaches the (score-bound)
+  // seek functions through this ref, which is refreshed on every render.
+  const seekApiRef = useRef({});
+  seekApiRef.current = { seekToSec, seekByBeats, seekByBars };
 
   // Subscribe to playback events. NOTE: we deliberately do NOT subscribe to
   // onBeat here — that fires ~60x/sec during playback, and setting state on
@@ -345,9 +381,6 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
     onError((message) => setPlaybackError(message || ""));
   }, [onPlaying, onError]);
 
-  const displayTempo = tempoOverride
-    ? Number(tempoOverride)
-    : score.tempo || 80;
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
   const [showChromatic, setShowChromatic] = useState(false);
@@ -694,6 +727,26 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
       // instead of fixing a shadowing problem.)
       if (e.key === "b" || e.key === "B") {
         addMeasure();
+        return;
+      }
+      // Move the PLAYBACK position (like MuseScore): while playing, ←/→ step one beat and
+      // Shift+←/→ one bar; Alt+←/→ (Alt+Shift for a bar) do the same whether playing or not.
+      // Otherwise the arrows keep moving the note selection as before.
+      if (
+        (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        (isPlaying || e.altKey) &&
+        !e.ctrlKey &&
+        !e.metaKey
+      ) {
+        e.preventDefault();
+        const dir = e.key === "ArrowRight" ? 1 : -1;
+        if (e.shiftKey) seekApiRef.current.seekByBars(dir);
+        else seekApiRef.current.seekByBeats(dir);
+        return;
+      }
+      if (e.key === "Home" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        seekApiRef.current.seekToSec(0);
         return;
       }
       if (e.key === "ArrowRight") {
@@ -1614,8 +1667,10 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
             onBeat={onBeat}
             getCurrentSec={getCurrentSec}
             getTotalSecs={getTotalSecs}
-            seekToBeat={seekToBeat}
-            displayTempo={displayTempo}
+            seekToSec={seekToSec}
+            previewSec={previewSec}
+            seekByBeats={seekByBeats}
+            seekByBars={seekByBars}
           />
 
           {/* Tempo */}

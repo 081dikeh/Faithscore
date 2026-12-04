@@ -364,6 +364,13 @@ export function usePlayback() {
   const metronomeOnRef = useRef(false)
   const loopRef        = useRef(false)
   const userTempoRef   = useRef(null) // null = use score tempo
+  // A position chosen by seeking while stopped/paused: Play starts from here (like MuseScore), and
+  // the tracker stays put instead of snapping back to 0.
+  const parkedRef      = useRef(false)
+  const schedCacheRef  = useRef({ score: null, eff: 0, sched: null })
+  const pendingSeekRef = useRef({ t: null, at: 0 })  // lets held-down arrows accumulate
+  const seekTimerRef   = useRef(null)
+  const aimRef         = useRef(null)  // target of a seek whose audio is still being re-aimed
   // Per-part mixer — mirrors useSolfaPlayback's shape exactly, but applied
   // as a velocity scale at trigger time rather than a dedicated Gain node
   // per part, since every part here shares one instrument instance (unlike
@@ -500,6 +507,9 @@ export function usePlayback() {
 
   // ── Internal stop ─────────────────────────────────────────────────────────
   function doStop(clearBeat = true) {
+    parkedRef.current = false
+    aimRef.current = null
+    clearTimeout(seekTimerRef.current)
     soundEngine.stop()
     Tone.getTransport().stop()
     Tone.getTransport().cancel()
@@ -602,6 +612,12 @@ export function usePlayback() {
 
   const play = useCallback(async () => {
     await Tone.start()
+    // The user moved the tracker while stopped/paused: start from there.
+    if (parkedRef.current) {
+      parkedRef.current = false
+      await scheduleAndPlay(seekOffsetRef.current)
+      return
+    }
     // If paused, resume from where we stopped
     if (isPausedRef.current && engineRef.current) {
       await soundEngine.resume()
@@ -654,28 +670,89 @@ export function usePlayback() {
     doStop(true)
   }, [])
 
-  // Seek to a specific beat position
-  const seekToBeat = useCallback(async (beat) => {
-    await Tone.start()
-    const effectiveTempo = userTempoRef.current || score.tempo || 120
-    const secPerBeat     = 60 / effectiveTempo
-    // Score beat -> playback time (first pass through that measure).
-    const targetSec      = scoreBeatToSec(buildSchedule(score, effectiveTempo), beat, secPerBeat)
-    setPlaybackBeat(beat)
-    if (isPlayingRef.current || isPausedRef.current) {
-      await scheduleAndPlay(targetSec)
+  // ── Seeking ────────────────────────────────────────────────────────────────
+  // The schedule only changes with the score or the tempo, so it is cached: scrubbing and held-down
+  // arrow keys would otherwise rebuild it dozens of times a second.
+  function getSched() {
+    const eff = userTempoRef.current || score.tempo || 120
+    const c = schedCacheRef.current
+    if (c.sched && c.score === score && c.eff === eff) return c
+    schedCacheRef.current = { score, eff, sched: buildSchedule(score, eff) }
+    return schedCacheRef.current
+  }
+  const clampSec = (sched, sec) => Math.max(0, Math.min(sec, Math.max(0, sched.totalSecs - 0.01)))
+
+  // Move the tracker to `sec` of the playback timeline. Playing → carries on from there;
+  // stopped or paused → only the tracker moves and Play then starts from it.
+  const seekToSec = useCallback(async (sec) => {
+    const { eff, sched } = getSched()
+    const t = clampSec(sched, sec)
+    totalSecsRef.current = sched.totalSecs
+    scheduleRef.current  = sched
+    tempoRef.current     = eff
+    pendingSeekRef.current = { t, at: performance.now() }
+    if (isPlayingRef.current) {
+      aimRef.current = t                      // the bar shows the target while the audio catches up
+      setPlaybackBeat(secToScoreBeat(sched, t, 60 / eff))
+      stopCursorLoop()                       // so the cursor doesn't jump back while we re-aim the audio
+      clearTimeout(seekTimerRef.current)
+      // a held arrow key re-aims the audio once it settles, not 30 times a second
+      seekTimerRef.current = setTimeout(async () => {
+        await Tone.start()
+        await scheduleAndPlay(t)
+        if (aimRef.current === t) aimRef.current = null
+      }, 80)
     } else {
-      seekOffsetRef.current = targetSec
-      setPlaybackBeat(beat)
+      seekOffsetRef.current = t               // set BEFORE notifying: listeners read the position
+      parkedRef.current = true
+      setPlaybackBeat(secToScoreBeat(sched, t, 60 / eff))
     }
   }, [score])
 
-  // Seek to a specific second
-  const seekToSecond = useCallback(async (sec) => {
-    const effectiveTempo = userTempoRef.current || score.tempo || 120
-    const beat = sec / (60 / effectiveTempo)
-    await seekToBeat(beat)
+  // Show the cursor at `sec` without touching the audio (used while dragging the seek bar).
+  const previewSec = useCallback((sec) => {
+    const { eff, sched } = getSched()
+    if (isPlayingRef.current) stopCursorLoop()
+    setPlaybackBeat(secToScoreBeat(sched, clampSec(sched, sec), 60 / eff))
   }, [score])
+
+  const currentSecForSeek = () => {
+    const p = pendingSeekRef.current
+    if (p.t != null && performance.now() - p.at < 700) return p.t
+    if (!isPlayingRef.current && !isPausedRef.current) return parkedRef.current ? seekOffsetRef.current : 0
+    if (isPausedRef.current) return seekOffsetRef.current
+    return currentSecNow()
+  }
+
+  const seekByBeats = useCallback((n) => {
+    const { eff } = getSched()
+    return seekToSec(currentSecForSeek() + n * (60 / eff))
+  }, [score])
+
+  // ±1 bar along the playback order (so repeats are stepped through as they are played). Going
+  // back from more than a moment into a bar returns to that bar's start first, like a media player.
+  const seekByBars = useCallback((dir) => {
+    const { sched } = getSched()
+    const segs = sched.segments || []
+    const cur = currentSecForSeek()
+    if (!segs.length) return seekToSec(cur + dir * 2)
+    let idx = 0
+    for (let i = 0; i < segs.length; i++) if (segs[i].playStartSec <= cur + 1e-6) idx = i
+    let target
+    if (dir > 0) target = idx + 1 < segs.length ? segs[idx + 1].playStartSec : sched.totalSecs
+    else target = cur - segs[idx].playStartSec > 0.35 || idx === 0 ? segs[idx].playStartSec : segs[idx - 1].playStartSec
+    return seekToSec(target)
+  }, [score])
+
+  // Seek to a specific beat position (score beats)
+  const seekToBeat = useCallback(async (beat) => {
+    await Tone.start()
+    const { eff, sched } = getSched()
+    await seekToSec(scoreBeatToSec(sched, beat, 60 / eff))
+  }, [score])
+
+  // Seek to a specific second
+  const seekToSecond = useCallback((sec) => seekToSec(sec), [score])
 
   // Set tempo override (null = use score tempo)
   const setTempo = useCallback((bpm) => {
@@ -743,12 +820,20 @@ export function usePlayback() {
 
   // Expose current position in seconds (for seek bar)
   const getCurrentSec = useCallback(() => {
-    if (!isPlayingRef.current && !isPausedRef.current) return 0
+    if (aimRef.current != null) return aimRef.current
+    if (!isPlayingRef.current && !isPausedRef.current) return parkedRef.current ? seekOffsetRef.current : 0
     if (isPausedRef.current) return seekOffsetRef.current
     return currentSecNow()
   }, [])
 
-  const getTotalSecs  = useCallback(() => totalSecsRef.current, [])
+  // Known from the first moment (not only after the first Play) so the seek bar works straight away.
+  const getTotalSecs  = useCallback(() => {
+    if (!totalSecsRef.current && !isPlayingRef.current) {
+      try { totalSecsRef.current = getSched().sched.totalSecs } catch (_) {}
+    }
+    return totalSecsRef.current
+  }, [score])
+  useEffect(() => { if (!isPlayingRef.current) totalSecsRef.current = 0 }, [score])  // length may have changed
   const getCurrentTempo = useCallback(() => userTempoRef.current || score.tempo || 120, [score])
 
   useEffect(() => {
@@ -767,7 +852,7 @@ export function usePlayback() {
 
   return {
     play, pause, stop, rewind, playFromBeat,
-    seekToBeat, seekToSecond, setTempo,
+    seekToBeat, seekToSecond, seekToSec, previewSec, seekByBeats, seekByBars, setTempo,
     toggleMetronome, toggleLoop,
     getCurrentSec, getTotalSecs, getCurrentTempo,
     isMetronomeOn: () => metronomeOnRef.current,

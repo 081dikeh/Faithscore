@@ -959,6 +959,10 @@ export default function App() {
     rewind,
     playFromBeat,
     seekToBeat,
+    seekToSec,
+    previewSec,
+    seekByBeats,
+    seekByBars,
     setTempo: setPlaybackTempo,
     getCurrentSec,
     getTotalSecs,
@@ -988,7 +992,13 @@ export default function App() {
   const [showMixer, setShowMixer] = useState(false);
   const [partVolumes, setPartVolumes] = useState({});
   const [showPublish, setShowPublish] = useState(false);
-  const [seekValue, setSeekValue] = useState(0); // 0-100 for seek bar
+  // While the seek-bar thumb is held: its position as 0-100 (null otherwise). The cursor follows it
+  // live, but the audio is only re-aimed when the thumb is let go.
+  const [scrubPct, setScrubPct] = useState(null);
+  // The key handler is not re-created on every score edit, so it reaches the (score-bound) seek
+  // functions through this ref, which is refreshed on every render.
+  const seekApiRef = useRef({});
+  seekApiRef.current = { seekToSec, seekByBeats, seekByBars };
   const [tempoOverride, setTempoOverride] = useState(null); // null = score tempo
   const [contextMenu, setContextMenu] = useState(null);
   const [darkMode, setDarkMode] = useState(() => {
@@ -1090,6 +1100,28 @@ export default function App() {
           clearMarkingSelection();
           return;
         }
+      }
+
+      // ── Move the PLAYBACK position (like MuseScore) ──
+      // While playing, ←/→ step one beat and Shift+←/→ one bar; Alt+←/→ (Alt+Shift for a bar) do
+      // the same whether playing or not. Otherwise the arrows keep moving the note selection.
+      // (Ctrl+←/→ is transpose, so it is left alone.)
+      if (
+        (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        (st().isPlaying || e.altKey) &&
+        !e.ctrlKey &&
+        !e.metaKey
+      ) {
+        e.preventDefault();
+        const dir = e.key === "ArrowRight" ? 1 : -1;
+        if (e.shiftKey) seekApiRef.current.seekByBars(dir);
+        else seekApiRef.current.seekByBeats(dir);
+        return;
+      }
+      if (e.key === "Home" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        seekApiRef.current.seekToSec(0);
+        return;
       }
 
       // ── Duration keys (always work; resize note if one is selected) ──
@@ -2635,19 +2667,45 @@ export default function App() {
                 type="range"
                 min={0}
                 max={100}
-                step={0.1}
+                step={0.05}
+                title="Drag to move the playback position · ←/→ while playing: 1 beat · Alt+←/→: 1 beat · Alt+Shift+←/→: 1 bar · Home: start"
                 value={(() => {
-                  if (!isPlaying && playbackBeat === null) return 0;
+                  if (scrubPct !== null) return scrubPct;
                   const totalSecs = getTotalSecs();
-                  const curSec = getCurrentSec();
-                  return totalSecs > 0
-                    ? Math.min(100, (curSec / totalSecs) * 100)
-                    : 0;
+                  if (!(totalSecs > 0)) return 0;
+                  return Math.min(100, (getCurrentSec() / totalSecs) * 100);
                 })()}
+                onPointerDown={() => setScrubPct(
+                  (() => { const t = getTotalSecs(); return t > 0 ? Math.min(100, (getCurrentSec() / t) * 100) : 0; })(),
+                )}
                 onChange={(e) => {
                   const pct = parseFloat(e.target.value);
-                  const totalSecs = getTotalSecs();
-                  seekToSecond((pct / 100) * totalSecs);
+                  const secs = (pct / 100) * getTotalSecs();
+                  if (scrubPct !== null) {
+                    setScrubPct(pct);
+                    previewSec(secs);
+                  } else {
+                    seekToSec(secs); // a click on the track, or the slider's own keys
+                  }
+                }}
+                onPointerUp={(e) => {
+                  if (scrubPct === null) return;
+                  const secs = (parseFloat(e.currentTarget.value) / 100) * getTotalSecs();
+                  setScrubPct(null);
+                  seekToSec(secs);
+                }}
+                onPointerCancel={() => setScrubPct(null)}
+                onKeyDown={(e) => {
+                  // On the focused slider the arrows move the position by beats/bars.
+                  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+                    e.preventDefault();
+                    const dir = e.key === "ArrowLeft" || e.key === "ArrowDown" ? -1 : 1;
+                    if (e.shiftKey) seekByBars(dir);
+                    else seekByBeats(dir);
+                  } else if (e.key === "Home") {
+                    e.preventDefault();
+                    seekToSec(0);
+                  }
                 }}
                 style={{
                   width: "100%",
@@ -2657,11 +2715,16 @@ export default function App() {
               />
               <span
                 className="text-gray-400 text-xs font-mono"
-                style={{ minWidth: 32, fontSize: 10 }}
+                style={{ minWidth: 78, fontSize: 10 }}
               >
-                {playbackBeat !== null
-                  ? `${Math.floor(playbackBeat / 4) + 1}:${(Math.floor(playbackBeat) % 4) + 1}`
-                  : "1:1"}
+                {(() => {
+                  const sec = Math.floor(scrubPct !== null ? (scrubPct / 100) * getTotalSecs() : getCurrentSec());
+                  const t = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+                  const pos = playbackBeat !== null
+                    ? `${Math.floor(playbackBeat / 4) + 1}:${(Math.floor(playbackBeat) % 4) + 1}`
+                    : "1:1";
+                  return `${pos} · ${t}`;
+                })()}
               </span>
             </div>
 
@@ -3069,6 +3132,10 @@ export default function App() {
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 16px" }}>
                     {[
+["← / → (playing)", "Playback ±1 beat"],
+["Alt+← / →", "Playback ±1 beat"],
+["Alt+Shift+← / →", "Playback ±1 bar"],
+["Home", "Playback to start"],
 ["N", "Note mode"],
             ["S", "Select"],
             ["A–G", "Natural note"],

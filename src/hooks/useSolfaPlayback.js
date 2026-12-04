@@ -547,6 +547,13 @@ export function useSolfaPlayback() {
   const seekOffsetRef   = useRef(0)
   const totalSecsRef    = useRef(0)
   const segmentsRef     = useRef(null)  // played-measure segments of the last built schedule
+  // A position chosen by seeking while stopped/paused: Play starts from here (like MuseScore),
+  // and the tracker stays put instead of snapping back to 0.
+  const parkedRef       = useRef(false)
+  const schedCacheRef   = useRef({ score: null, eff: 0, sched: null })
+  const pendingSeekRef  = useRef({ t: null, at: 0 })  // lets held-down arrows accumulate
+  const seekTimerRef    = useRef(null)
+  const aimRef          = useRef(null)  // target of a seek whose audio is still being re-aimed
   const tempoRef        = useRef(80)
   const userTempoRef    = useRef(null)
   const loopRef         = useRef(false)
@@ -705,6 +712,9 @@ export function useSolfaPlayback() {
   }
 
   function doStop(clearBeat = true) {
+    parkedRef.current = false
+    aimRef.current = null
+    clearTimeout(seekTimerRef.current)
     soundEngine.stop()
     engineRef.current = false
     Tone.getTransport().stop()
@@ -849,6 +859,13 @@ export function useSolfaPlayback() {
   const play = useCallback(async () => {
     await Tone.start()
 
+    // The user moved the tracker while stopped/paused: start from there.
+    if (parkedRef.current) {
+      parkedRef.current = false
+      await scheduleAndPlay(seekOffsetRef.current)
+      return
+    }
+
     if (isPausedRef.current && engineRef.current) {
       const resumeSec = seekOffsetRef.current
       Tone.getTransport().stop()
@@ -923,14 +940,84 @@ export function useSolfaPlayback() {
 
   const stop = useCallback(() => doStop(true), [])
 
+  // ── Seeking ────────────────────────────────────────────────────────────────
+  // The schedule only changes with the score or the tempo, so it is cached: scrubbing and held-down
+  // arrow keys would otherwise rebuild it dozens of times a second.
+  function getSched() {
+    const eff = userTempoRef.current || score.tempo || 80
+    const c = schedCacheRef.current
+    if (c.sched && c.score === score && c.eff === eff) return c
+    schedCacheRef.current = { score, eff, sched: buildSchedule(score, eff, partMutesRef.current) }
+    return schedCacheRef.current
+  }
+  const clampSec = (sched, sec) => Math.max(0, Math.min(sec, Math.max(0, sched.totalSecs - 0.01)))
+
+  // Move the tracker to `sec` of the playback timeline. Playing → carries on from there;
+  // stopped or paused → only the tracker moves and Play then starts from it.
+  const seekToSec = useCallback(async (sec) => {
+    const { eff, sched } = getSched()
+    const t = clampSec(sched, sec)
+    totalSecsRef.current = sched.totalSecs
+    segmentsRef.current  = sched.segments
+    tempoRef.current     = eff
+    pendingSeekRef.current = { t, at: performance.now() }
+    if (isPlayingRef.current) {
+      aimRef.current = t                      // the bar shows the target while the audio catches up
+      notifyBeat(secToScoreBeat(sched.segments, t, 60 / eff))
+      stopCursorLoop()                       // so the cursor doesn't jump back while we re-aim the audio
+      clearTimeout(seekTimerRef.current)
+      // a held arrow key re-aims the audio once it settles, not 30 times a second
+      seekTimerRef.current = setTimeout(async () => {
+        await Tone.start()
+        await scheduleAndPlay(t)
+        if (aimRef.current === t) aimRef.current = null
+      }, 80)
+    } else {
+      seekOffsetRef.current = t               // set BEFORE notifying: listeners read the position
+      parkedRef.current = true
+      notifyBeat(secToScoreBeat(sched.segments, t, 60 / eff))
+    }
+  }, [score])
+
+  // Show the cursor at `sec` without touching the audio (used while dragging the seek bar).
+  const previewSec = useCallback((sec) => {
+    const { eff, sched } = getSched()
+    if (isPlayingRef.current) stopCursorLoop()
+    notifyBeat(secToScoreBeat(sched.segments, clampSec(sched, sec), 60 / eff))
+  }, [score])
+
+  const currentSecForSeek = () => {
+    const p = pendingSeekRef.current
+    if (p.t != null && performance.now() - p.at < 700) return p.t
+    if (!isPlayingRef.current && !isPausedRef.current) return parkedRef.current ? seekOffsetRef.current : 0
+    if (isPausedRef.current) return seekOffsetRef.current
+    return engineRef.current ? soundEngine.getPosition() : seekOffsetRef.current + (Tone.now() - transportStart.current)
+  }
+
+  const seekByBeats = useCallback((n) => {
+    const { eff } = getSched()
+    return seekToSec(currentSecForSeek() + n * (60 / eff))
+  }, [score])
+
+  // ±1 bar along the playback order (so repeats are stepped through as they are played). Going
+  // back from more than a moment into a bar returns to that bar's start first, like a media player.
+  const seekByBars = useCallback((dir) => {
+    const { sched } = getSched()
+    const segs = sched.segments || []
+    const cur = currentSecForSeek()
+    if (!segs.length) return seekToSec(cur + dir * 2)
+    let idx = 0
+    for (let i = 0; i < segs.length; i++) if (segs[i].playStartSec <= cur + 1e-6) idx = i
+    let target
+    if (dir > 0) target = idx + 1 < segs.length ? segs[idx + 1].playStartSec : sched.totalSecs
+    else target = cur - segs[idx].playStartSec > 0.35 || idx === 0 ? segs[idx].playStartSec : segs[idx - 1].playStartSec
+    return seekToSec(target)
+  }, [score])
+
   const seekToBeat = useCallback(async (beat) => {
     await Tone.start()
-    const effTempo = userTempoRef.current || score.tempo || 80
-    // Score beat -> playback time (first pass through that measure).
-    const sec = scoreBeatToSec(buildSchedule(score, effTempo, partMutesRef.current).segments, beat, 60 / effTempo)
-    notifyBeat(beat)
-    if (isPlayingRef.current || isPausedRef.current) await scheduleAndPlay(sec)
-    else seekOffsetRef.current = sec
+    const { eff, sched } = getSched()
+    await seekToSec(scoreBeatToSec(sched.segments, beat, 60 / eff))
   }, [score])
 
   const setTempo = useCallback((bpm) => {
@@ -993,13 +1080,21 @@ export function useSolfaPlayback() {
   }, [])
 
   const getCurrentSec = useCallback(() => {
-    if (!isPlayingRef.current && !isPausedRef.current) return 0
+    if (aimRef.current != null) return aimRef.current
+    if (!isPlayingRef.current && !isPausedRef.current) return parkedRef.current ? seekOffsetRef.current : 0
     if (isPausedRef.current) return seekOffsetRef.current
     if (engineRef.current) return soundEngine.getPosition()
     return seekOffsetRef.current + (Tone.now() - transportStart.current)
   }, [])
 
-  const getTotalSecs    = useCallback(() => totalSecsRef.current, [])
+  // Known from the first moment (not only after the first Play) so the seek bar works straight away.
+  const getTotalSecs    = useCallback(() => {
+    if (!totalSecsRef.current && !isPlayingRef.current) {
+      try { totalSecsRef.current = getSched().sched.totalSecs } catch (_) {}
+    }
+    return totalSecsRef.current
+  }, [score])
+  useEffect(() => { if (!isPlayingRef.current) totalSecsRef.current = 0 }, [score])  // length may have changed
   const getCurrentTempo = useCallback(() => userTempoRef.current || score.tempo || 80, [score])
   const onPlaying = useCallback((cb) => { onPlayingChange.current = cb }, [])
   const onError = useCallback((cb) => { onErrorChange.current = cb }, [])
@@ -1021,7 +1116,7 @@ export function useSolfaPlayback() {
   }, [score.parts?.length, score.voiceCombo])
 
   return {
-    play, pause, stop, seekToBeat, setTempo,
+    play, pause, stop, seekToBeat, seekToSec, previewSec, seekByBeats, seekByBars, setTempo,
     toggleMetronome, toggleLoop,
     getCurrentSec, getTotalSecs, getCurrentTempo,
     setPartVolume, setPartMute, getPartVolume, getPartMuted,
