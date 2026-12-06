@@ -246,7 +246,7 @@ class SoundEngine {
     const key = fingerprint(tracks)
     const changed = key !== this.specKey
     this.spec = { tracks, total: spec.total }
-    if (changed) { this.specKey = key; this.chunks.clear() }
+    if (changed) { this.specKey = key; this.chunks.clear(); this._warmKey = null }
     // build / drop the per-part audio graph
     const keep = new Set(tracks.map((t) => t.id))
     for (const [id, g] of this.tracks) {
@@ -333,6 +333,30 @@ class SoundEngine {
     this.chunks.set(index, promise)
     promise.then((r) => { if (!r) this.chunks.delete(index) }, () => this.chunks.delete(index))
     return promise
+  }
+
+  // Render the score's windows in the background, nearest the playhead first, so that seeking
+  // anywhere finds its audio ready (a window that still has to be rendered is what makes a jump
+  // feel slow). Bounded by memory: a window holds one mono buffer per part, so only as many
+  // windows as fit in ~160 MB are pre-rendered; the rest are still rendered on demand.
+  prewarm(fromSec = 0) {
+    if (!this.spec || !this.ctx) return
+    const key = this.specKey
+    if (this._warmKey === key) return                       // already warming / warmed this score
+    this._warmKey = key
+    const windows = Math.max(1, Math.ceil(this.spec.total / WINDOW_SECS))
+    const perWindow = Math.max(1, this.spec.tracks.length) * WINDOW_SECS * this.ctx.sampleRate * 4
+    const budget = Math.max(2, Math.floor(160e6 / perWindow))
+    const first = Math.floor(fromSec / WINDOW_SECS)
+    const order = []
+    for (let i = 0; i < windows && order.length < budget; i++) order.push((first + i) % windows)
+    ;(async () => {
+      for (const idx of order) {
+        if (key !== this.specKey) return                    // score edited: a new warm-up will follow
+        try { await this._renderChunk(idx) } catch (_) { return }
+        await new Promise((r) => setTimeout(r, 40))          // leave the worker free for playback
+      }
+    })()
   }
 
   _scheduleChunk(chunk, token) {
@@ -437,7 +461,7 @@ class SoundEngine {
   }
 
   // Drop rendered audio (e.g. after the user changes an instrument).
-  invalidate() { this.chunks.clear(); this.specKey = 0 }
+  invalidate() { this.chunks.clear(); this.specKey = 0; this._warmKey = null }
 }
 
 export const soundEngine = new SoundEngine()

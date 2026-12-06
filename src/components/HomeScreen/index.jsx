@@ -772,7 +772,7 @@ export default function HomeScreen({ onOpenEditor, onOpenSolfaEditor, user, onSi
 
         {/* Top navigation bar */}
         <div style={{ background:'white', borderBottom:'1px solid #dde1e7', padding:'0 24px', display:'flex', alignItems:'center', height:48, flexShrink:0, gap:2 }}>
-          {['Home','Score','Publish'].map((t,i)=>(
+          {['Home','Publish'].map((t,i)=>(
             <button key={t} style={{ padding:'12px 16px', border:'none', background:'none', cursor:'pointer', fontSize:13.5, fontWeight: i===0?600:400, color: i===0?'#1d4ed8':'#6b7280', borderBottom: i===0?'2px solid #2563eb':'2px solid transparent', marginBottom:'-1px' }}>
               {t}
             </button>

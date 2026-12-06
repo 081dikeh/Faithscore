@@ -371,6 +371,9 @@ export function usePlayback() {
   const pendingSeekRef = useRef({ t: null, at: 0 })  // lets held-down arrows accumulate
   const seekTimerRef   = useRef(null)
   const aimRef         = useRef(null)  // target of a seek whose audio is still being re-aimed
+  const engineSpecRef   = useRef(null)  // {score, eff} the engine currently holds (so a seek needn't rebuild it)
+  const restartBusyRef  = useRef(false)
+  const restartWantRef  = useRef(null)
   // Per-part mixer — mirrors useSolfaPlayback's shape exactly, but applied
   // as a velocity scale at trigger time rather than a dedicated Gain node
   // per part, since every part here shares one instrument instance (unlike
@@ -509,6 +512,7 @@ export function usePlayback() {
   function doStop(clearBeat = true) {
     parkedRef.current = false
     aimRef.current = null
+    restartWantRef.current = null
     clearTimeout(seekTimerRef.current)
     soundEngine.stop()
     Tone.getTransport().stop()
@@ -555,6 +559,8 @@ export function usePlayback() {
           try { met.triggerAttackRelease(b % 4 === 0 ? 'C6' : 'G5', '32n', t) } catch (_) {}
         }
       }
+      engineSpecRef.current = { score, eff: effectiveTempo }
+      soundEngine.prewarm(startSec)            // render the rest in the background: later seeks are instant
       isPlayingRef.current = true
       isPausedRef.current  = false
       setIsPlaying(true)
@@ -682,6 +688,44 @@ export function usePlayback() {
   }
   const clampSec = (sched, sec) => Math.max(0, Math.min(sec, Math.max(0, sched.totalSecs - 0.01)))
 
+  // Re-aim the audio at `t` while playing. If the engine already holds this score (the usual case) it
+  // just starts from `t` — its windows are rendered and cached — instead of rebuilding the schedule
+  // and sound spec on every key press. Presses that arrive while one is in flight are coalesced:
+  // only the latest target is played next.
+  async function restartAt(t) {
+    const held = engineSpecRef.current
+    const eff = userTempoRef.current || score.tempo || 120
+    if (engineRef.current && held && held.score === score && held.eff === eff && !metronomeOnRef.current) {
+      Tone.getTransport().stop()
+      Tone.getTransport().cancel()
+      const startAt = await soundEngine.play(t)
+      if (startAt != null) {
+        seekOffsetRef.current = t
+        isPlayingRef.current = true
+        isPausedRef.current = false
+        startCursorLoop()
+        return
+      }
+      if (soundEngine.status !== 'error') return   // superseded by a newer play/stop
+    }
+    await scheduleAndPlay(t)
+  }
+  function requestRestart(t) {
+    restartWantRef.current = t
+    if (restartBusyRef.current) return
+    restartBusyRef.current = true
+    ;(async () => {
+      try {
+        while (restartWantRef.current != null) {
+          const target = restartWantRef.current
+          restartWantRef.current = null
+          await restartAt(target)
+          if (aimRef.current === target) aimRef.current = null
+        }
+      } finally { restartBusyRef.current = false }
+    })()
+  }
+
   // Move the tracker to `sec` of the playback timeline. Playing → carries on from there;
   // stopped or paused → only the tracker moves and Play then starts from it.
   const seekToSec = useCallback(async (sec) => {
@@ -695,13 +739,7 @@ export function usePlayback() {
       aimRef.current = t                      // the bar shows the target while the audio catches up
       setPlaybackBeat(secToScoreBeat(sched, t, 60 / eff))
       stopCursorLoop()                       // so the cursor doesn't jump back while we re-aim the audio
-      clearTimeout(seekTimerRef.current)
-      // a held arrow key re-aims the audio once it settles, not 30 times a second
-      seekTimerRef.current = setTimeout(async () => {
-        await Tone.start()
-        await scheduleAndPlay(t)
-        if (aimRef.current === t) aimRef.current = null
-      }, 80)
+      requestRestart(t)
     } else {
       seekOffsetRef.current = t               // set BEFORE notifying: listeners read the position
       parkedRef.current = true
