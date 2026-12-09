@@ -1,3 +1,4 @@
+<!-- index.html -->
 <!doctype html>
 <html lang="en">
   <head>
@@ -8,6 +9,18 @@
     <script>try{if(localStorage.getItem('faithscore_mono')!=='0')document.documentElement.classList.add('mono')}catch(e){document.documentElement.classList.add('mono')}</script>
   </head>
   <body>
+    <!-- Monochrome theme filter (see src/index.css): greyscale, then a gamma curve that darkens
+         mid-greys while leaving white and black where they are. Raise `exponent` for darker. -->
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+      <filter id="fs-mono" color-interpolation-filters="sRGB">
+        <feColorMatrix type="saturate" values="0" />
+        <feComponentTransfer>
+          <feFuncR type="gamma" amplitude="1" exponent="2" offset="0" />
+          <feFuncG type="gamma" amplitude="1" exponent="2" offset="0" />
+          <feFuncB type="gamma" amplitude="1" exponent="2" offset="0" />
+        </feComponentTransfer>
+      </filter>
+    </svg>
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

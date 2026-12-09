@@ -1,3 +1,4 @@
+/* src/index.css */
 @import "tailwindcss";
 
 /* Fonts (bundled — see src/fonts/fonts.js). Tailwind's font-sans / font-serif / font-mono follow them. */
@@ -15,13 +16,37 @@
 html, body { font-family: var(--font-ui); }
 
 /* Monochrome theme (src/utils/theme.js): everything — interface, notation, images — in black, white
-   and grey. A filter on the root is exact (R = G = B), reaches pop-ups and the score itself, and
-   switches off again with the toggle. The slight contrast lift keeps mid-tones that used to be
-   saturated colours (selection, accents) readable as grey. */
-html.mono { filter: grayscale(1) contrast(1.1); }
+   and grey. The filter on the root is exact (R = G = B), reaches pop-ups and the score itself, and
+   switches off again with the toggle. #fs-mono (index.html) is greyscale plus a gamma curve: it
+   darkens mid-greys (text, accents, selection) but keeps white white and light borders visible.
+   The first line is the fallback for a browser that can't use the SVG filter. */
+html.mono { filter: grayscale(1) contrast(1.2); filter: url(#fs-mono); }
 
 /* Selection was a pale blue wash (Solfa) and an orange note (staff): both would nearly vanish in
    grey, so they get grey equivalents that stay obvious while editing. */
 html.mono svg [fill="rgba(29,78,216,0.10)"] { fill: rgba(0, 0, 0, 0.16); }
-html.mono svg [fill="#ea580c"] { fill: #8a8a8a; }
-html.mono svg [stroke="#ea580c"] { stroke: #8a8a8a; }
+html.mono svg [fill="#ea580c"] { fill: #b0b0b0; }
+html.mono svg [stroke="#ea580c"] { stroke: #b0b0b0; }
+
+/* ── Hover & press feedback for everything clickable ─────────────────────────────────────────────
+   Most of the interface is styled inline, which can't express :hover, so this is done once here: an
+   inset wash is laid over whatever background the element already has (a mid-grey at low opacity,
+   so it shows on white, on grey and on dark buttons alike). Elements marked disabled are left alone.
+   Clickable = buttons, links, selects, and anything the code gives `cursor: pointer`. */
+button, select, a[href], summary, [role="button"], [style*="cursor: pointer"] {
+  transition: box-shadow 0.12s ease;
+}
+button:not(:disabled):hover,
+select:not(:disabled):hover,
+a[href]:hover,
+summary:hover,
+[role="button"]:hover,
+[style*="cursor: pointer"]:hover {
+  box-shadow: inset 0 0 0 999px rgba(110, 110, 110, 0.14);
+}
+button:not(:disabled):active,
+[role="button"]:active,
+[style*="cursor: pointer"]:active {
+  box-shadow: inset 0 0 0 999px rgba(110, 110, 110, 0.26);
+}
+button:disabled, [aria-disabled="true"] { cursor: not-allowed; }
