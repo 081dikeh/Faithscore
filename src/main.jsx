@@ -4,6 +4,9 @@ import './index.css'
 import App from './App.jsx'
 import DialogHost from './components/DialogHost'
 import { loadAppFonts } from './fonts/fonts'
+import { applyMonochrome, isMonochrome } from './utils/theme'
+
+applyMonochrome(isMonochrome())
 
 // If this window was opened specifically to complete the FaithLibrary
 // OAuth connect flow (see connectGoogle in PublishToFaithLibrary), it

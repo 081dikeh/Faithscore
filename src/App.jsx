@@ -43,6 +43,7 @@ import {
 } from "./store/scoreStore";
 import { useSolfaStore } from "./store/solfaStore";
 import HomeScreen from "./components/HomeScreen";
+import ThemeToggle from "./components/ThemeToggle";
 import AuthScreen from "./components/AuthScreen";
 import Sidebar from "./components/Sidebar";
 import {
@@ -2827,6 +2828,8 @@ export default function App() {
               <Moon size={15} strokeWidth={1.75} />
             )}
           </button>
+
+          <ThemeToggle />
 
           {/* Part manager moved to Sidebar → Parts tab */}
 

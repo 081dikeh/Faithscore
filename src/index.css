@@ -13,3 +13,15 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 html, body { font-family: var(--font-ui); }
+
+/* Monochrome theme (src/utils/theme.js): everything — interface, notation, images — in black, white
+   and grey. A filter on the root is exact (R = G = B), reaches pop-ups and the score itself, and
+   switches off again with the toggle. The slight contrast lift keeps mid-tones that used to be
+   saturated colours (selection, accents) readable as grey. */
+html.mono { filter: grayscale(1) contrast(1.1); }
+
+/* Selection was a pale blue wash (Solfa) and an orange note (staff): both would nearly vanish in
+   grey, so they get grey equivalents that stay obvious while editing. */
+html.mono svg [fill="rgba(29,78,216,0.10)"] { fill: rgba(0, 0, 0, 0.16); }
+html.mono svg [fill="#ea580c"] { fill: #8a8a8a; }
+html.mono svg [stroke="#ea580c"] { stroke: #8a8a8a; }

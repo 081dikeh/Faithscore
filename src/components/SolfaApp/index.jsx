@@ -26,6 +26,7 @@
 //   Select the event (click it), then press 1/2/3/4 to change its duration.
 //   The remaining space in the beat is adjusted automatically.
 
+import ThemeToggle from "../ThemeToggle";
 import { useState, useEffect, useCallback, useRef } from "react";
 import * as Tone from "tone";
 import {
@@ -1062,6 +1063,7 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
           >
             <Ruler size={14} strokeWidth={2} />
           </button>
+          <ThemeToggle size={24} bare />
 
           <div style={{ flex: 1 }} />
 

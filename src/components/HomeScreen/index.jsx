@@ -1,4 +1,5 @@
 // src/components/HomeScreen/index.jsx
+import ThemeToggle from '../ThemeToggle'
 import { useState, useEffect, useRef } from 'react'
 import { Music, Puzzle, Headphones, BookOpen, Search, List, LayoutGrid, Cloud, X } from 'lucide-react'
 import { useScoreStore } from '../../store/scoreStore'
@@ -761,6 +762,7 @@ export default function HomeScreen({ onOpenEditor, onOpenSolfaEditor, user, onSi
 
         {/* Score manager */}
         <div style={{ padding:'12px 14px', borderTop:'1px solid #dde1e7' }}>
+          <ThemeToggle labelled />
           <button style={{ width:'100%', padding:'8px 12px', border:'1px solid #d1d5db', borderRadius:7, background:'white', cursor:'pointer', fontSize:12, color:'#374151', fontWeight:500 }}>
             Score manager (online)
           </button>
