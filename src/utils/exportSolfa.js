@@ -10,7 +10,7 @@
 // FluidR3 CDN used by useSolfaPlayback.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { solfaToMidiForVoice, migrateMeasure, resolveKeyAt } from '../store/solfaStore'
+import { solfaToMidiForVoice, migrateMeasure, resolveKeyAt, voiceIdOf } from '../store/solfaStore'
 import { buildPlaySegments, expandRepeats, markersFromNavigationMarkers } from './segnoNavigation'
 import { PAGE_SIZES_MM } from '../store/scoreStore'
 import { dialog } from './dialog.js'
@@ -187,7 +187,7 @@ function buildEventList(score, tempo) {
           }
           const startSec = globalSec + (ev.qAbs - fromQ) * secPerQUnit
           const durSec   = Math.max(0.08, totalQ * secPerQUnit - 0.025)
-          const midi     = solfaToMidiForVoice(ev.syllable, ev.octave || 0, resolveKeyAt(score, mIdx, ev.beatIdx, ev.eventIdx), part.id)
+          const midi     = solfaToMidiForVoice(ev.syllable, ev.octave || 0, resolveKeyAt(score, mIdx, ev.beatIdx, ev.eventIdx), voiceIdOf(part))
           const panPos   = STEREO_PAN[vtype] ?? 0
           events.push({ startSec, durSec, midi, vtype, panPos, partLabel: part.label })
           i = j

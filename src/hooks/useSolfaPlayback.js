@@ -30,7 +30,7 @@
 
 import { useEffect, useRef, useCallback } from 'react'
 import * as Tone from 'tone'
-import { useSolfaStore, solfaToMidiForVoice, migrateMeasure, resolveKeyAt } from '../store/solfaStore'
+import { useSolfaStore, solfaToMidiForVoice, migrateMeasure, resolveKeyAt, voiceIdOf } from '../store/solfaStore'
 import { soundEngine } from '../audio/soundEngine'
 import { buildSolfaSoundSpec } from '../utils/solfaPlaybackSpec.js'
 import { buildPlaySegments, expandRepeats, markersFromNavigationMarkers } from '../utils/segnoNavigation'
@@ -324,7 +324,7 @@ function buildSchedule(score, tempo, partMutes) {
           const timingOffset = rand(HUMAN_TIMING_MAX) + lean
           const pitchOffsetCents = rand(HUMAN_PITCH_MAX)
 
-          const midi        = solfaToMidiForVoice(ev.syllable, ev.octave || 0, resolveKeyAt(score, mIdx, ev.beatIdx, ev.eventIdx), part.id)
+          const midi        = solfaToMidiForVoice(ev.syllable, ev.octave || 0, resolveKeyAt(score, mIdx, ev.beatIdx, ev.eventIdx), voiceIdOf(part))
           const pitchedMidi = midi + pitchOffsetCents / 100
           const hz          = midiToHz(pitchedMidi)
 
@@ -1151,7 +1151,7 @@ export function useSolfaPlayback() {
 
   useEffect(() => {
     if (graphReadyRef.current) teardownGraph()
-  }, [score.parts?.length, score.voiceCombo])
+  }, [score.parts?.map(p => p.id).join(','), score.voiceCombo])   // rebuild when parts are added, removed or swapped
 
   return {
     play, pause, stop, seekToBeat, seekToSec, previewSec, seekByBeats, seekByBars, setTempo,

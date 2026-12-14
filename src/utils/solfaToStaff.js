@@ -39,7 +39,7 @@
 // algorithm normalizeMeasure() already uses when a note needs to be split
 // across a measure boundary.
 
-import { solfaToMidiForVoice, migrateMeasure, resolveKeyAt, isTextBar } from '../store/solfaStore.js'
+import { solfaToMidiForVoice, migrateMeasure, resolveKeyAt, isTextBar, voiceIdOf } from '../store/solfaStore.js'
 import { spellPitch, spellingOctaveDelta, MAJOR_SCALES, beatsToRest, DURATION_BEATS, EMPTY_SCORE } from '../store/scoreStore.js'
 import { portableVerses } from './lyricVerses.js'
 
@@ -326,10 +326,12 @@ export function convertSolfaScoreToStaff(solfaScore) {
   }
 
   staffScore.parts = (solfaScore.parts || []).map(voicePart => {
-    const name = VOICE_ID_TO_NAME[voicePart.id] || voicePart.name || voicePart.label || 'Voice'
+    // A part the user added or numbered (Tenor 2) keeps its own name; preset parts use the standard names.
+    const voiceId = voiceIdOf(voicePart)
+    const name = (voicePart.voice ? voicePart.name : VOICE_ID_TO_NAME[voicePart.id]) || voicePart.name || voicePart.label || 'Voice'
     // Tenor stays a plain treble clef: the Solfa tenor line is already at the octave it is
     // written in, so an 8-below clef would show every note an octave higher.
-    const clef = voicePart.id === 'b' ? 'bass' : 'treble'
+    const clef = voiceId === 'b' ? 'bass' : 'treble'
 
     const partMeasures = voicePart.measures || []
     const measures = []
@@ -353,7 +355,7 @@ export function convertSolfaScoreToStaff(solfaScore) {
       // measure after a modulation was silently getting the WRONG pitches.
       const key = resolveKeyAt(solfaScore, mi, 0, 0)
       const keySig = solfaKeyToKeySignature(key)
-      const { notes, endOpenPitch, carryConsumed } = convertSolfaBeatsToNotes(migrated.beats, ts, key, voicePart.id, warnings, carryPitch, mi, positionToNoteId)
+      const { notes, endOpenPitch, carryConsumed } = convertSolfaBeatsToNotes(migrated.beats, ts, key, voiceId, warnings, carryPitch, mi, positionToNoteId)
 
       // If this measure's first note really did continue a sustain from
       // the previous measure, go back and mark the previous measure's
@@ -392,7 +394,7 @@ export function convertSolfaScoreToStaff(solfaScore) {
     }
 
     // each Solfa voice plays as that voice, not as a piano
-    const instrument = { s: 'soprano-voice', a: 'alto-voice', t: 'tenor-voice', b: 'bass-voice' }[voicePart.id] || 'voice'
+    const instrument = { s: 'soprano-voice', a: 'alto-voice', t: 'tenor-voice', b: 'bass-voice', piano: 'piano' }[voiceId] || 'voice'
     return { id: crypto.randomUUID(), name, instrument, clef, measures }
   })
 

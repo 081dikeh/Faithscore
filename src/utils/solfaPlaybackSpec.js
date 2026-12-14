@@ -1,4 +1,6 @@
+// src/utils/solfaPlaybackSpec.js
 import { getInstrument } from '../audio/instruments.js'
+import { voiceIdOf } from '../store/solfaStore.js'
 
 const SOLFA_VOICE_INSTRUMENTS = {
   s: 'soprano-voice',
@@ -10,7 +12,7 @@ const SOLFA_VOICE_INSTRUMENTS = {
 }
 
 function instrumentForPart(part) {
-  if (SOLFA_VOICE_INSTRUMENTS[part.id]) return SOLFA_VOICE_INSTRUMENTS[part.id]
+  if (SOLFA_VOICE_INSTRUMENTS[voiceIdOf(part)]) return SOLFA_VOICE_INSTRUMENTS[voiceIdOf(part)]
 
   const label = `${part.label || ''} ${part.name || ''}`.toLowerCase()
   if (/\bpiano\b|\bpno\b/.test(label)) return 'piano'

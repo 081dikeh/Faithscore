@@ -185,6 +185,101 @@ function makePart(voiceDef, numMeasures=12, numBeats=4) {
   }
 }
 
+// ── Parts: add / remove / reorder ────────────────────────────────────────────
+// A part's `id` is its unique identity; its `voice` is the FAMILY it belongs to ('s' 'a' 't' 'b'
+// 'solo' 'piano'), which is what decides pitch offset, instrument, pan and staff clef. Parts from
+// the preset arrangements have no `voice` field and use their id as the family, so older scores
+// keep working untouched. Two or more parts of one family are numbered: Tenor 1 / Tenor 2 (T1, T2).
+export const VOICE_FAMILIES = {
+  s:     { name: 'Soprano', label: 'S'   },
+  a:     { name: 'Alto',    label: 'A'   },
+  t:     { name: 'Tenor',   label: 'T'   },
+  b:     { name: 'Bass',    label: 'B'   },
+  solo:  { name: 'Voice',   label: 'V'   },
+  piano: { name: 'Piano',   label: 'Pno' },
+}
+const FAMILY_RANK = { solo: 0, s: 1, a: 2, t: 3, b: 4, piano: 5 }
+
+/** The voice family of a part: its `voice` if it has one, else its id (preset parts). */
+export const voiceIdOf = (part) => part?.voice || part?.id
+
+/** Does this part hold any notes, sustains or lyrics? (so Remove can warn before deleting work) */
+export function partHasContent(part) {
+  return (part?.measures || []).some(m => (m.beats || []).some(b => (b.events || []).some(e => e.type !== 'rest')))
+}
+
+/** "SATB" for a preset arrangement as created; otherwise the part labels, e.g. "S1 · S2 · A · T · B". */
+export function arrangementLabel(score) {
+  const parts = score?.parts || []
+  const combo = VOICE_COMBOS[score?.voiceCombo]
+  if (combo && combo.voices.length === parts.length && combo.voices.every((v, i) => v.id === parts[i].id && v.label === parts[i].label)) return combo.label
+  return parts.map(p => p.label).join(' · ') || 'No parts'
+}
+
+// Number a family when it has 2+ parts (Tenor 1, Tenor 2); a lone numbered part goes back to plain.
+function relabelFamily(parts, voice) {
+  const fam = VOICE_FAMILIES[voice]
+  const idx = parts.map((p, i) => (voiceIdOf(p) === voice ? i : -1)).filter(i => i >= 0)
+  if (!fam || !idx.length) return parts
+  const out = [...parts]
+  if (idx.length === 1) {
+    const p = out[idx[0]]
+    if (/\s\d+$/.test(p.name || '')) out[idx[0]] = { ...p, name: fam.name, label: fam.label }
+  } else {
+    idx.forEach((pi, k) => { out[pi] = { ...out[pi], voice, name: `${fam.name} ${k + 1}`, label: `${fam.label}${k + 1}` } })
+  }
+  return out
+}
+
+/** A new empty part of `voice`, with the same bars (and instruction bars) as the existing parts. */
+export function addPartToScore(score, voice) {
+  const fam = VOICE_FAMILIES[voice]
+  if (!fam || !score?.parts?.length) return score
+  const used = new Set(score.parts.map(p => p.id))
+  let id = voice
+  if (used.has(id)) { let n = 2; while (used.has(voice + n)) n++; id = voice + n }
+  const ref = [...score.parts].reverse().find(p => voiceIdOf(p) === voice) || score.parts[0]
+  const dflt = score.timeSignature?.beats || 4
+  const measures = ref.measures.map(m => isTextBar(m)
+    ? { ...m, id: uid() }
+    : { ...makeEmptyMeasure(m.timeSignature?.beats || dflt), timeSignature: { ...(m.timeSignature || { beats: dflt, beatType: 4 }) } })
+  const part = { id, name: fam.name, label: fam.label, voice, measures }
+  // next to its own family if it has one, otherwise in the usual choir order (Solo S A T B Piano)
+  let at = 0
+  const lastOfFamily = score.parts.reduce((acc, p, i) => (voiceIdOf(p) === voice ? i : acc), -1)
+  if (lastOfFamily >= 0) at = lastOfFamily + 1
+  else score.parts.forEach((p, i) => { if ((FAMILY_RANK[voiceIdOf(p)] ?? 9) <= FAMILY_RANK[voice]) at = i + 1 })
+  const parts = [...score.parts.slice(0, at), part, ...score.parts.slice(at)]
+  return { ...score, parts: relabelFamily(parts, voice) }
+}
+
+/** Remove a part and everything that pointed at it. The last remaining part cannot be removed. */
+export function removePartFromScore(score, partId) {
+  const gone = (score?.parts || []).find(p => p.id === partId)
+  if (!gone || score.parts.length <= 1) return score
+  const keep = (x) => x.partId !== partId
+  return {
+    ...score,
+    parts: relabelFamily(score.parts.filter(p => p.id !== partId), voiceIdOf(gone)),
+    slurs: (score.slurs || []).filter(keep),
+    ties: (score.ties || []).filter(keep),
+    marks: (score.marks || []).filter(keep),
+    navigationMarkers: (score.navigationMarkers || []).filter(keep),
+    verses: (score.verses || []).map(v => (Array.isArray(v.voices) ? { ...v, voices: v.voices.filter(id => id !== partId) } : v)),
+  }
+}
+
+/** Move a part up (dir -1) or down (dir +1) in the score. */
+export function movePartInScore(score, partId, dir) {
+  const parts = score?.parts || []
+  const i = parts.findIndex(p => p.id === partId)
+  const j = i + (dir < 0 ? -1 : 1)
+  if (i < 0 || j < 0 || j >= parts.length) return score
+  const next = [...parts]
+  ;[next[i], next[j]] = [next[j], next[i]]
+  return { ...score, parts: next }
+}
+
 export function buildEmptySolfaScore(voiceComboKey='satb',key='C',beats=4,numMeasures=12) {
   const combo=VOICE_COMBOS[voiceComboKey]||VOICE_COMBOS.satb
   return {
@@ -487,6 +582,32 @@ export const useSolfaStore = create((set,get) => ({
 
   // ── Active part (sidebar "Parts" tab) ─────────────────────────────────────
   setActivePart: (partId) => set({ selectedPartId: partId }),
+
+  // ── Parts ────────────────────────────────────────────────────────────────
+  addPart: (voice) => {
+    const before = get().score
+    const next = addPartToScore(before, voice)
+    if (next === before) return
+    get()._snapshot()
+    const added = next.parts.find(p => !before.parts.some(q => q.id === p.id))
+    set({ score: next, selectedPartId: added?.id ?? get().selectedPartId })
+  },
+  removePart: (partId) => {
+    const before = get().score
+    const next = removePartFromScore(before, partId)
+    if (next === before) return
+    get()._snapshot()
+    const i = before.parts.findIndex(p => p.id === partId)
+    const neighbour = next.parts[Math.min(i, next.parts.length - 1)]
+    set({ score: next, ...(get().selectedPartId === partId ? { selectedPartId: neighbour?.id ?? null } : {}) })
+  },
+  movePart: (partId, dir) => {
+    const before = get().score
+    const next = movePartInScore(before, partId, dir)
+    if (next === before) return
+    get()._snapshot()
+    set({ score: next })
+  },
 
   // Shifts every 'note' event in one part by a full octave (dir = +1 or
   // -1). Sustain/rest events carry no pitch of their own so there's

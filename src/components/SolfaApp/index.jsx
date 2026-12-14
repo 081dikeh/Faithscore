@@ -52,7 +52,7 @@ import SolfaRenderer from "../SolfaRenderer";
 import SolfaSidebar from "../SolfaSidebar";
 import {
   useSolfaStore,
-  VOICE_COMBOS,
+  arrangementLabel,
   migrateMeasure,
 } from "../../store/solfaStore";
 import { PAGE_SIZES_MM } from "../../store/scoreStore";
@@ -875,7 +875,6 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
     };
   });
 
-  const comboInfo = VOICE_COMBOS[score.voiceCombo] || VOICE_COMBOS.satb;
   const currentTS = `${score.timeSignature?.beats || 4}/${score.timeSignature?.beatType || 4}`;
 
   const posDisp = (() => {
@@ -974,7 +973,7 @@ export default function SolfaApp({ user, onGoHome, onConvertToStaff }) {
               letterSpacing: "0.05em",
             }}
           >
-            SOLFA · {comboInfo.label}
+            SOLFA · {arrangementLabel(score)}
           </span>
           <Sep />
 

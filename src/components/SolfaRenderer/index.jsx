@@ -873,7 +873,7 @@ const SolfaRenderer = forwardRef(function SolfaRenderer(
             x={PAGE_L + BRAK_W + 2}
             y={rowY}
             fontFamily={FONT}
-            fontSize={12}
+            fontSize={(part.label || "").length > 2 ? 9.5 : 12} /* longer labels (Pno, Solo) must still fit the label column */
             fontWeight={700}
             fill={C.label}
           >

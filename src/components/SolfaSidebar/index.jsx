@@ -8,7 +8,8 @@
 
 import { useState } from 'react'
 import { Search } from 'lucide-react'
-import { useSolfaStore, VOICE_COMBOS, migrateMeasure, resolveKeyAt, barNumberOf } from '../../store/solfaStore'
+import { useSolfaStore, VOICE_FAMILIES, voiceIdOf, partHasContent, arrangementLabel, migrateMeasure, resolveKeyAt, barNumberOf } from '../../store/solfaStore'
+import { dialog } from '../../utils/dialog.js'
 import VersePanel from '../VersePanel'
 import RepeatsPanel from '../RepeatsPanel'
 
@@ -335,18 +336,36 @@ function PartsTab() {
   const selectedPartId = useSolfaStore(s => s.selectedPartId)
   const setActivePart  = useSolfaStore(s => s.setActivePart)
   const transposePartOctave = useSolfaStore(s => s.transposePartOctave)
-  const comboInfo = VOICE_COMBOS[score.voiceCombo] || VOICE_COMBOS.satb
+  const addPart        = useSolfaStore(s => s.addPart)
+  const removePart     = useSolfaStore(s => s.removePart)
+  const movePart       = useSolfaStore(s => s.movePart)
+  const parts = score.parts || []
+
+  const askRemove = async (p) => {
+    if (partHasContent(p)) {
+      const ok = await dialog.confirm(`Remove ${p.name}? Everything written in it will be deleted. You can undo this with Ctrl+Z.`, { tone: 'danger', confirmLabel: 'Remove' })
+      if (!ok) return
+    }
+    removePart(p.id)
+  }
+
+  const small = (disabled) => ({
+    width:18, height:20, borderRadius:4, border:'1px solid #e5e7eb', background:'white',
+    color: disabled ? '#d1d5db' : '#6b7280', fontSize:11, lineHeight:1, padding:0,
+    cursor: disabled ? 'not-allowed' : 'pointer', flexShrink:0,
+    display:'flex', alignItems:'center', justifyContent:'center',
+  })
 
   return (
     <div style={{ padding:'10px 12px' }}>
       <div style={{ fontSize:11, fontWeight:700, color:'#374151', marginBottom:2, textTransform:'uppercase', letterSpacing:'0.05em' }}>
         Voice Parts
       </div>
-      <div style={{ fontSize:10.5, color:'#9ca3af', marginBottom:8 }}>{comboInfo.label} arrangement</div>
-      {(score.parts||[]).map((p) => (
+      <div style={{ fontSize:10.5, color:'#9ca3af', marginBottom:8 }}>{arrangementLabel(score)}</div>
+      {parts.map((p, i) => (
         <div key={p.id}
           style={{
-            display:'flex', alignItems:'center', gap:6, padding:'6px 8px',
+            display:'flex', alignItems:'center', gap:3, padding:'6px 6px',
             marginBottom:3, borderRadius:6,
             background: selectedPartId === p.id ? '#eff6ff' : 'white',
             border: `1px solid ${selectedPartId === p.id ? '#93c5fd' : '#e5e7eb'}`,
@@ -354,39 +373,69 @@ function PartsTab() {
           }}
         >
           <span onClick={() => setActivePart(p.id)} style={{
-            width:22, height:22, borderRadius:5, background:'#f3f4f6',
+            minWidth:24, height:22, padding:'0 3px', borderRadius:5, background:'#f3f4f6',
             display:'flex', alignItems:'center', justifyContent:'center',
-            fontSize:11, fontWeight:700, color:'#1e3a8a', flexShrink:0, cursor:'pointer',
+            fontSize:10.5, fontWeight:700, color:'#1e3a8a', flexShrink:0, cursor:'pointer',
           }}>
             {p.label}
           </span>
-          <span onClick={() => setActivePart(p.id)} style={{ flex:1, fontSize:12.5, fontWeight:500, color:'#1e2433', cursor:'pointer' }}>
+          <span onClick={() => setActivePart(p.id)} title={p.name} style={{
+            flex:1, minWidth:0, fontSize:12.5, fontWeight:500, color:'#1e2433', cursor:'pointer', marginLeft:3,
+            overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap',
+          }}>
             {p.name}
           </span>
           <button
+            onClick={(e) => { e.stopPropagation(); movePart(p.id, -1) }}
+            disabled={i === 0}
+            title={i === 0 ? `${p.name} is already the top part` : `Move ${p.name} up`}
+            style={small(i === 0)}
+          >▲</button>
+          <button
+            onClick={(e) => { e.stopPropagation(); movePart(p.id, 1) }}
+            disabled={i === parts.length - 1}
+            title={i === parts.length - 1 ? `${p.name} is already the bottom part` : `Move ${p.name} down`}
+            style={small(i === parts.length - 1)}
+          >▼</button>
+          <button
             onClick={(e) => { e.stopPropagation(); transposePartOctave(p.id, -1) }}
             title={`Shift every note in ${p.name} down one octave`}
-            style={{
-              width:20, height:20, borderRadius:4, border:'1px solid #e5e7eb', background:'white',
-              color:'#6b7280', fontSize:12, lineHeight:1, cursor:'pointer', flexShrink:0,
-              display:'flex', alignItems:'center', justifyContent:'center',
-            }}
-          >↓8</button>
+            style={{ ...small(false), width:20, fontSize:10 }}
+          >−8</button>
           <button
             onClick={(e) => { e.stopPropagation(); transposePartOctave(p.id, 1) }}
             title={`Shift every note in ${p.name} up one octave`}
-            style={{
-              width:20, height:20, borderRadius:4, border:'1px solid #e5e7eb', background:'white',
-              color:'#6b7280', fontSize:12, lineHeight:1, cursor:'pointer', flexShrink:0,
-              display:'flex', alignItems:'center', justifyContent:'center',
-            }}
-          >↑8</button>
+            style={{ ...small(false), width:20, fontSize:10 }}
+          >+8</button>
+          <button
+            onClick={(e) => { e.stopPropagation(); askRemove(p) }}
+            disabled={parts.length <= 1}
+            title={parts.length <= 1 ? 'A score needs at least one part' : `Remove ${p.name}`}
+            style={{ ...small(parts.length <= 1), color: parts.length <= 1 ? '#d1d5db' : '#b91c1c' }}
+          >✕</button>
         </div>
       ))}
+
+      <div style={{ marginTop:12, fontSize:11, fontWeight:700, color:'#374151', marginBottom:6, textTransform:'uppercase', letterSpacing:'0.05em' }}>
+        Add a part
+      </div>
+      <div style={{ display:'grid', gridTemplateColumns:'repeat(3, 1fr)', gap:5 }}>
+        {Object.entries(VOICE_FAMILIES).map(([voice, fam]) => {
+          const count = parts.filter(p => voiceIdOf(p) === voice).length
+          return (
+            <button key={voice} onClick={() => addPart(voice)}
+              title={count ? `Add another ${fam.name} line — they are numbered ${fam.label}1, ${fam.label}2…` : `Add a ${fam.name} part`}
+              style={{ padding:'6px 4px', border:'1px solid #d1d5db', borderRadius:6, background:'white', color:'#374151', fontSize:12, cursor:'pointer' }}>
+              + {fam.name}
+            </button>
+          )
+        })}
+      </div>
+
       <div style={{ marginTop:10, fontSize:11, color:'#9ca3af', lineHeight:1.5 }}>
-        Voice arrangement is set when the score is created. Click a part above to make it active for note entry.
-        The ↑8/↓8 buttons shift every note already entered in that part by a full octave — useful if a part (bass in
-        particular) got entered at the wrong default octave.
+        Click a part to make it active for note entry. Adding a second Soprano, Tenor… numbers them S1, S2 / T1, T2.
+        ▲ ▼ change the order parts are shown, played and exported in. −8 / +8 shift every note already entered in a
+        part by a full octave — useful if a part (bass in particular) got entered at the wrong default octave.
       </div>
     </div>
   )
@@ -530,6 +579,10 @@ function LyricsTab() {
   const verses = score.verses || []
   const showDuplicationToggle = layout === 'inline' || layout === 'verse1-inline-rest-below'
   const isInstrumental = selectedMeasureIdx !== null && (score.instrumentalMeasures||[]).includes(selectedMeasureIdx)
+  // for the "Instrumental measure" note below (these used to be referenced here without being defined)
+  const selIsTextBar = selectedMeasureIdx !== null && score.parts[0]?.measures?.[selectedMeasureIdx]?.kind === 'text'
+  const barNo = selectedMeasureIdx === null ? 0
+    : (score.parts[0]?.measures || []).slice(0, selectedMeasureIdx + 1).filter(m => m.kind !== 'text').length
 
   return (
     <div style={{ padding:'10px 12px' }}>
