@@ -16,6 +16,9 @@ import VersePanel from '../VersePanel'
 import InstrumentSelect from '../InstrumentSelect'
 import RepeatsPanel from '../RepeatsPanel'
 import { verseNumbersInNotes } from '../../utils/lyricVerses'
+import { dynamicGlyphs, isJumpText } from '../../layout/placement'
+import { CATALOG_GROUPS, entriesOf, searchCatalog } from '../../notation/catalog'
+import { ARTICULATION_GLYPH } from '../../notation/glyphs'
 
 const TABS = [
   { id:'palettes',   label:'Palettes'   },
@@ -26,11 +29,11 @@ const TABS = [
 ]
 
 // ── Palette item ─────────────────────────────────────────────────────────────
-function PaletteItem({ label, onClick, symbol, disabled, active }) {
+function PaletteItem({ label, onClick, symbol, disabled, active, hint }) {
   return (
     <button onClick={disabled ? undefined : onClick}
       disabled={disabled}
-      title={disabled ? 'Select a bar (or bars) first' : label}
+      title={disabled ? 'Select a bar (or bars) first' : (hint || label)}
       style={{
         display:'flex', flexDirection:'column', alignItems:'center',
         justifyContent:'center', gap:2,
@@ -51,8 +54,9 @@ function PaletteItem({ label, onClick, symbol, disabled, active }) {
 }
 
 // ── Palette section (collapsible) ────────────────────────────────────────────
-function PaletteSection({ title, children, defaultOpen = false }) {
-  const [open, setOpen] = useState(defaultOpen)
+function PaletteSection({ title, children, defaultOpen = false, forceOpen = false }) {
+  const [open0, setOpen] = useState(defaultOpen)
+  const open = open0 || forceOpen
   return (
     <div style={{ borderBottom:'1px solid #f0f0f0' }}>
       <button
@@ -79,6 +83,55 @@ function PaletteSection({ title, children, defaultOpen = false }) {
         </div>
       )}
     </div>
+  )
+}
+
+// A music-font (Leland) glyph as a palette tile symbol.
+const glyph = (ch, size = 28) => (
+  <span style={{ fontFamily:'Leland', fontSize:size, lineHeight:'20px', height:20, display:'block', whiteSpace:'nowrap' }}>{ch}</span>
+)
+
+// A dynamic drawn exactly as it will be in the score (sffz, rfz, pppp …), shrunk to fit the tile.
+const dynamicSymbol = (value) => {
+  const g = dynamicGlyphs(value)
+  if (!g) return value
+  const size = Math.min(20, Math.round(46 / (g.advance / 4)))
+  return <span style={{ fontFamily:'Leland', fontSize:size, lineHeight:'20px', height:20, display:'block', whiteSpace:'nowrap' }}>{g.text}</span>
+}
+
+// Terms are words, far too long for a 56px tile, so they are compact chips; the meaning shows on hover.
+function TermChip({ entry, onPick, disabled }) {
+  return (
+    <button
+      onClick={disabled ? undefined : () => onPick(entry)}
+      disabled={disabled}
+      title={disabled ? 'Select a bar (or a note) first' : `${entry.text} — ${entry.meaning}`}
+      style={{
+        padding:'3px 9px', border:'1px solid #e5e7eb', borderRadius:12, background: disabled ? '#f9fafb' : 'white',
+        fontSize:11.5, lineHeight:1.35, color: disabled ? '#c3c9d4' : '#374151',
+        cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.6 : 1, transition:'all 0.12s',
+      }}
+      onMouseEnter={e => { if (disabled) return; e.currentTarget.style.background='#eff6ff'; e.currentTarget.style.borderColor='#93c5fd' }}
+      onMouseLeave={e => { if (disabled) return; e.currentTarget.style.background='white'; e.currentTarget.style.borderColor='#e5e7eb' }}
+    >{entry.text}</button>
+  )
+}
+
+// One catalog group as a collapsible section; its sub-headings (Getting faster, Getting slower …) are full-width labels.
+function TermGroup({ id, title, onPick, disabled }) {
+  const entries = entriesOf(id)
+  const subs = []
+  entries.forEach(e => { if (subs[subs.length - 1]?.[0] !== e.sub) subs.push([e.sub, []]); subs[subs.length - 1][1].push(e) })
+  const showSubs = subs.length > 1
+  return (
+    <PaletteSection title={`${title} (${entries.length})`}>
+      {subs.map(([sub, list]) => (
+        <div key={sub} style={{ display:'flex', flexWrap:'wrap', gap:4, flexBasis:'100%' }}>
+          {showSubs && <div style={{ flexBasis:'100%', fontSize:10, fontWeight:700, letterSpacing:'0.05em', color:'#9ca3af', textTransform:'uppercase', margin:'4px 0 0' }}>{sub}</div>}
+          {list.map(e => <TermChip key={e.id} entry={e} onPick={onPick} disabled={disabled} />)}
+        </div>
+      ))}
+    </PaletteSection>
   )
 }
 
@@ -113,6 +166,7 @@ function PalettesTab({ search }) {
   const applyArticulationToRange = useScoreStore(s => s.applyArticulationToRange)
   const toggleTie           = useScoreStore(s => s.toggleTie)
   const toggleSlurStart     = useScoreStore(s => s.toggleSlurStart)
+  const setPartClef         = useScoreStore(s => s.setPartClef)
 
   // ── Range of measures currently targeted (inclusive), or null ───────────
   const range = selectedMeasureRange
@@ -176,6 +230,16 @@ function PalettesTab({ search }) {
     }
   }
 
+  // A word from the vocabulary catalog: dynamics go where dynamics go, tempo words at the start of the
+  // bar, everything else (expression, technique, navigation text) at the selected note or bar.
+  const handleTerm = (e) => {
+    if (e.kind === 'dynamic') return handleDynamic(e.text)
+    if (e.kind === 'tempo') return handleTempo(e.text)
+    const t = pointTarget()
+    if (!t) return
+    addStaffText(selectedPartId, t.measureIndex, t.beat, e.text, !!selectedNoteId && isJumpText(e.text))
+  }
+
   // Tempo markings always sit above the very first beat of the target bar,
   // regardless of whether a specific note is selected within it.
   const handleTempo = (label) => {
@@ -193,39 +257,37 @@ function PalettesTab({ search }) {
   const allPalettes = [
     {
       title:'Clefs', items:[
-        { symbol:'𝄞', label:'Treble',     onClick:()=>{} },
-        { symbol:'𝄢', label:'Bass',       onClick:()=>{} },
-        { symbol:'𝄡', label:'Alto',       onClick:()=>{} },
-        { symbol:'𝄡', label:'Tenor',      onClick:()=>{} },
-        { symbol:'𝄠', label:'Perc.',      onClick:()=>{} },
-      ]
+        { clef:'treble',  symbol:glyph('\uE050', 30), label:'Treble',     hint:'Treble clef (G clef)' },
+        { clef:'bass',    symbol:glyph('\uE062', 30), label:'Bass',       hint:'Bass clef (F clef)' },
+        { clef:'treble8', symbol:glyph('\uE052', 30), label:'Treble 8vb', hint:'Treble clef sounding an octave lower (tenor voice, guitar)' },
+      ].map(c => ({
+        ...c,
+        disabled: !selectedPartId,
+        active: score.parts.find(p => p.id === selectedPartId)?.clef === c.clef,
+        onClick: () => selectedPartId && setPartClef(selectedPartId, c.clef),
+      }))
     },
     {
       title:'Key Signatures', items:[
-        { symbol:'♮',    label:'C maj',  keySignature:0 },
-        { symbol:'♯',    label:'G maj',  keySignature:1 },
-        { symbol:'♯♯',   label:'D maj',  keySignature:2 },
-        { symbol:'♯♯♯',  label:'A maj',  keySignature:3 },
-        { symbol:'♯♯♯♯', label:'E maj',  keySignature:4 },
-        { symbol:'♭',    label:'F maj',  keySignature:-1 },
-        { symbol:'♭♭',   label:'Bb maj', keySignature:-2 },
-        { symbol:'♭♭♭',  label:'Eb maj', keySignature:-3 },
-        { symbol:'♭♭♭♭', label:'Ab maj', keySignature:-4 },
-      ].map(k => ({
-        ...k,
+        // [sharps (+) or flats (−), major key, relative minor]
+        [0,'C','A'],[1,'G','E'],[2,'D','B'],[3,'A','F♯'],[4,'E','C♯'],[5,'B','G♯'],[6,'F♯','D♯'],[7,'C♯','A♯'],
+        [-1,'F','D'],[-2,'B♭','G'],[-3,'E♭','C'],[-4,'A♭','F'],[-5,'D♭','B♭'],[-6,'G♭','E♭'],[-7,'C♭','A♭'],
+      ].map(([n, major, minor]) => ({
+        symbol: n === 0 ? '♮' : (Math.abs(n) <= 4 ? (n > 0 ? '♯' : '♭').repeat(Math.abs(n)) : `${Math.abs(n)}${n > 0 ? '♯' : '♭'}`),
+        label: `${major} maj`, keySignature: n,
+        hint: `${major} major / ${minor} minor — ${n === 0 ? 'no sharps or flats' : `${Math.abs(n)} ${n > 0 ? 'sharp' : 'flat'}${Math.abs(n) > 1 ? 's' : ''}`}`,
         disabled: !hasSelection,
-        onClick: () => hasSelection && useScoreStore.getState().setKeySignatureFrom(range[0], k.keySignature),
+        onClick: () => hasSelection && useScoreStore.getState().setKeySignatureFrom(range[0], n),
       }))
     },
     {
       title:'Time Signatures', items: [
-        { symbol:'4/4', label:'4/4',  beats:4, beatType:4 },
-        { symbol:'3/4', label:'3/4',  beats:3, beatType:4 },
-        { symbol:'2/4', label:'2/4',  beats:2, beatType:4 },
-        { symbol:'6/8', label:'6/8',  beats:6, beatType:8 },
-        { symbol:'𝄵',  label:'Cut',   beats:2, beatType:2 },
-        { symbol:'𝄴',  label:'Common',beats:4, beatType:4 },
-      ].map(t => ({
+        [4,4,'4/4'],[3,4,'3/4'],[2,4,'2/4'],[2,2,'2/2'],[3,2,'3/2'],[5,4,'5/4'],[6,4,'6/4'],[7,4,'7/4'],
+        [3,8,'3/8'],[5,8,'5/8'],[6,8,'6/8'],[7,8,'7/8'],[9,8,'9/8'],[12,8,'12/8'],
+      ].map(([beats, beatType, label]) => ({ symbol:label, label, beats, beatType })).concat([
+        { symbol:'C',  label:'Common', beats:4, beatType:4, hint:'Common time (4/4)' },
+        { symbol:'¢',  label:'Cut',    beats:2, beatType:2, hint:'Cut time (2/2)' },
+      ]).map(t => ({
         ...t,
         disabled: !hasSelection,
         onClick: () => hasSelection && useScoreStore.getState().setTimeSignatureFrom(range[0], { beats: t.beats, beatType: t.beatType }),
@@ -263,30 +325,42 @@ function PalettesTab({ search }) {
         { symbol:'Straight',label:'Straight',   onClick:()=>handleTempo('Straight'),    disabled:!hasSelection },
       ]
     },
-    {
-      title:'Dynamics', items:[
-        { symbol:'𝆏𝆏𝆏', label:'ppp', onClick:()=>handleDynamic('ppp'), disabled:!hasSelection },
-        { symbol:'𝆏𝆏',  label:'pp',  onClick:()=>handleDynamic('pp'),  disabled:!hasSelection },
-        { symbol:'𝆏',   label:'p',   onClick:()=>handleDynamic('p'),   disabled:!hasSelection },
-        { symbol:'𝆐𝆏',  label:'mp',  onClick:()=>handleDynamic('mp'),  disabled:!hasSelection },
-        { symbol:'𝆐𝆑',  label:'mf',  onClick:()=>handleDynamic('mf'),  disabled:!hasSelection },
-        { symbol:'𝆑',   label:'f',   onClick:()=>handleDynamic('f'),   disabled:!hasSelection },
-        { symbol:'𝆑𝆑',  label:'ff',  onClick:()=>handleDynamic('ff'),  disabled:!hasSelection },
-        { symbol:'𝆑𝆑𝆑', label:'fff', onClick:()=>handleDynamic('fff'), disabled:!hasSelection },
-        { symbol:'sfz', label:'sfz', onClick:()=>handleDynamic('sfz'), disabled:!hasSelection },
-      ]
-    },
+    ...[['Dynamics', 'Levels'], ['Sudden & combined dynamics', 'Sudden & combined']].map(([title, sub]) => ({
+      title,
+      items: entriesOf('dynamics').filter(e => e.sub === sub).map(e => ({
+        symbol: dynamicSymbol(e.text), label: e.text, hint: `${e.text} — ${e.meaning}`,
+        onClick: () => handleDynamic(e.text), disabled: !hasSelection,
+      })),
+    })),
     {
       title:'Articulations', items:[
-        { symbol:'·',  label:'Staccato',   onClick:()=>handleArticulation('staccato'), disabled:!hasSelection, active:isArtActive('staccato') },
-        { symbol:'−',  label:'Tenuto',     onClick:()=>handleArticulation('tenuto'),   disabled:!hasSelection, active:isArtActive('tenuto') },
-        { symbol:'ˆ',  label:'Marcato',    onClick:()=>handleArticulation('marcato'),  disabled:!hasSelection, active:isArtActive('marcato') },
-        { symbol:'>',  label:'Accent',     onClick:()=>handleArticulation('accent'),   disabled:!hasSelection, active:isArtActive('accent') },
-        { symbol:'⌢', label:'Slur',       onClick:()=>toggleSlurStart(),               disabled:!noteIsUsable, active:!!(noteIsUsable && liveNote.slurStart) },
-        { symbol:'⌣', label:'Tie',        onClick:()=>toggleTie(),                     disabled:!noteIsUsable, active:!!(noteIsUsable && liveNote.tieStart) },
-        { symbol:'tr', label:'Trill',      onClick:()=>handleArticulation('trill'),    disabled:!hasSelection, active:isArtActive('trill') },
-        { symbol:'~',  label:'Vibrato',    onClick:()=>handleArticulation('vibrato'),  disabled:!hasSelection, active:isArtActive('vibrato') },
-      ]
+        { id:'staccato',      label:'Staccato',      hint:'Staccato — short and detached' },
+        { id:'staccatissimo', label:'Staccatissimo', hint:'Staccatissimo — very short' },
+        { id:'tenuto',        label:'Tenuto',        hint:'Tenuto — held for full value' },
+        { id:'portato',       label:'Portato',       hint:'Portato (louré) — carried, between legato and staccato' },
+        { id:'accent',        label:'Accent',        hint:'Accent — stress the note' },
+        { id:'marcato',       label:'Marcato',       hint:'Marcato — strongly marked' },
+      ].map(a => ({
+        symbol: glyph(ARTICULATION_GLYPH[a.id]), label:a.label, hint:a.hint,
+        onClick:()=>handleArticulation(a.id), disabled:!hasSelection, active:isArtActive(a.id),
+      })).concat([
+        { symbol:'⁀', label:'Slur', onClick:()=>toggleSlurStart(), disabled:!noteIsUsable, active:!!(noteIsUsable && liveNote.slurStart) },
+        { symbol:'‿', label:'Tie',  onClick:()=>toggleTie(),        disabled:!noteIsUsable, active:!!(noteIsUsable && liveNote.tieStart) },
+      ])
+    },
+    {
+      title:'Ornaments & techniques', items:[
+        { id:'trill',     label:'Trill',      hint:'Trill — rapid alternation with the note above' },
+        { id:'mordent',   label:'Mordent',    hint:'Mordent — quick alternation with a neighbour note' },
+        { id:'turn',      label:'Turn',       hint:'Turn — circles the main note' },
+        { id:'harmonic',  label:'Harmonic',   hint:'Harmonic — light touch, flute-like tone (strings, harp)' },
+        { id:'snap-pizz', label:'Snap pizz.', hint:'Bartók (snap) pizzicato — the string snaps against the fingerboard' },
+      ].map(a => ({
+        symbol: glyph(ARTICULATION_GLYPH[a.id]), label:a.label, hint:a.hint,
+        onClick:()=>handleArticulation(a.id), disabled:!hasSelection, active:isArtActive(a.id),
+      })).concat([
+        { symbol:'~', label:'Vibrato', hint:'Vibrato', onClick:()=>handleArticulation('vibrato'), disabled:!hasSelection, active:isArtActive('vibrato') },
+      ])
     },
     {
       title:'Text', items:[
@@ -325,10 +399,12 @@ function PalettesTab({ search }) {
     },
   ]
 
+  const termHits = search.trim() ? searchCatalog(search, 150) : []
+
   const filtered = search.trim()
     ? allPalettes.map(p => ({
         ...p,
-        items: p.items.filter(i => i.label.toLowerCase().includes(search.toLowerCase()))
+        items: p.items.filter(i => (i.label + ' ' + (i.hint || '')).toLowerCase().includes(search.toLowerCase()))
       })).filter(p => p.items.length > 0)
     : allPalettes
 
@@ -354,12 +430,28 @@ function PalettesTab({ search }) {
         actions={{ addRepeat, updateRepeat, removeRepeat, addVolta, updateVolta, removeVolta }}
       />
       {filtered.map((p, i) => (
-        <PaletteSection key={p.title} title={p.title}>
+        <PaletteSection key={p.title} title={p.title} forceOpen={!!search.trim()}>
           {p.items.map(item => (
             <PaletteItem key={item.label} {...item} />
           ))}
         </PaletteSection>
       ))}
+      {search.trim() ? (
+        termHits.length > 0 && (
+          <PaletteSection title={`Words & techniques — ${termHits.length}${termHits.length >= 150 ? '+' : ''} found`} forceOpen>
+            {termHits.map(e => <TermChip key={e.id} entry={e} onPick={handleTerm} disabled={!hasSelection} />)}
+          </PaletteSection>
+        )
+      ) : (
+        <>
+          <div style={{ padding:'12px 12px 4px', fontSize:10.5, fontWeight:700, letterSpacing:'0.06em', color:'#9ca3af' }}>
+            WORDS &amp; TECHNIQUES
+          </div>
+          {CATALOG_GROUPS.filter(([, , kind]) => kind !== 'dynamic').map(([id, title]) => (
+            <TermGroup key={id} id={id} title={title} onPick={handleTerm} disabled={!hasSelection} />
+          ))}
+        </>
+      )}
     </div>
   )
 }
@@ -608,7 +700,7 @@ export default function Sidebar({ collapsed, setCollapsed }) {
       )}
 
       {/* Scrollable content area */}
-      <div style={{ flex:1, minHeight:0, overflowY:'auto', overflowX:'hidden', paddingBottom:40 }}>
+      <div style={{ flex:1, overflowY:'auto', overflowX:'hidden' }}>
         {activeTab==='palettes'   && <PalettesTab   search={search} />}
         {activeTab==='parts'      && <PartsTab />}
         {activeTab==='lyrics'     && <LyricsTab />}
