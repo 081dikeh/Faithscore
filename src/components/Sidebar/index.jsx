@@ -257,9 +257,9 @@ function PalettesTab({ search }) {
   const allPalettes = [
     {
       title:'Clefs', items:[
-        { clef:'treble',  symbol:glyph('\uE050', 30), label:'Treble',     hint:'Treble clef (G clef)' },
-        { clef:'bass',    symbol:glyph('\uE062', 30), label:'Bass',       hint:'Bass clef (F clef)' },
-        { clef:'treble8', symbol:glyph('\uE052', 30), label:'Treble 8vb', hint:'Treble clef sounding an octave lower (tenor voice, guitar)' },
+        { clef:'treble',  symbol:glyph('\uE050', 17), label:'Treble',     hint:'Treble clef (G clef)' },
+        { clef:'bass',    symbol:glyph('\uE062', 17), label:'Bass',       hint:'Bass clef (F clef)' },
+        { clef:'treble8', symbol:glyph('\uE052', 17), label:'Treble 8vb', hint:'Treble clef sounding an octave lower (tenor voice, guitar)' },
       ].map(c => ({
         ...c,
         disabled: !selectedPartId,

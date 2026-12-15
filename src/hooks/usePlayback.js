@@ -8,6 +8,7 @@ import { useScoreStore, noteDuration, measureCapacity } from '../store/scoreStor
 import { soundEngine } from '../audio/soundEngine'
 import { getInstrument } from '../audio/instruments'
 import { buildPlaySegments, expandRepeats, effectiveRepeats, markersFromStaffTexts } from '../utils/segnoNavigation'
+import { DYNAMIC_VELOCITY } from '../notation/dynamics'
 
 // ── SAMPLER CONFIG ────────────────────────────────────────────────────────────
 const SAMPLE_BASE_URL = 'https://tonejs.github.io/audio/salamander/'
@@ -36,10 +37,6 @@ const REVERB_PARAMS = { decay: 1.5, wet: 0.22 }
 const MASTER_VOLUME = -4
 
 // ── Dynamics → velocity, articulations → gate length / velocity boost ─────────
-const DYNAMIC_VELOCITY = {
-  ppp: 0.15, pp: 0.25, p: 0.35, mp: 0.5, mf: 0.65,
-  f: 0.8, ff: 0.92, fff: 1.0, sfz: 0.95, fp: 0.85,
-}
 const DEFAULT_VELOCITY = 0.7 // used before any dynamic marking has appeared
 // How much of the note's written duration actually sounds (the rest is silence,
 // simulating detached/legato articulation) — 1.0 = full value, no gap.

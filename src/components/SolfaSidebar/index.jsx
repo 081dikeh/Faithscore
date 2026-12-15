@@ -12,6 +12,7 @@ import { useSolfaStore, VOICE_FAMILIES, voiceIdOf, partHasContent, arrangementLa
 import { dialog } from '../../utils/dialog.js'
 import VersePanel from '../VersePanel'
 import RepeatsPanel from '../RepeatsPanel'
+import { CATALOG_GROUPS, entriesOf, searchCatalog } from '../../notation/catalog'
 
 const TABS = [
   { id:'palettes',   label:'Palettes'   },
@@ -31,9 +32,6 @@ const TIME_SIGS = [
   { label:'6/8', beats:6, beatType:8 }, { label:'7/8', beats:7, beatType:8 },
   { label:'9/8', beats:9, beatType:8 }, { label:'12/8',beats:12,beatType:8 },
 ]
-const TEMPO_MARKS = ['Largo','Lento','Adagio','Andante','Moderato','Allegretto','Allegro','Vivace','Presto','rit.','a tempo']
-const DYNAMICS = ['ppp','pp','p','mp','mf','f','ff','fff','sfz']
-const EXPRESSION = ['D.C.','D.S.','Fine','Coda','rall.']
 
 // Segno / Coda drawn as vector icons — the U+1D10B / U+1D10C glyphs depend on
 // the user's installed fonts, so they can show up blank.
@@ -83,8 +81,9 @@ function PaletteItem({ label, onClick, symbol, disabled, active, disabledHint })
 }
 
 // ── Palette section (collapsible) ────────────────────────────────────────────
-function PaletteSection({ title, children, defaultOpen = false }) {
-  const [open, setOpen] = useState(defaultOpen)
+function PaletteSection({ title, children, defaultOpen = false, forceOpen = false }) {
+  const [open0, setOpen] = useState(defaultOpen)
+  const open = open0 || forceOpen
   return (
     <div style={{ borderBottom:'1px solid #f0f0f0' }}>
       <button
@@ -108,6 +107,42 @@ function PaletteSection({ title, children, defaultOpen = false }) {
         </div>
       )}
     </div>
+  )
+}
+
+// Terms are words, far too long for a 56px tile, so they are compact chips; the meaning shows on hover.
+function TermChip({ entry, onPick, disabled }) {
+  return (
+    <button
+      onClick={disabled ? undefined : () => onPick(entry)}
+      disabled={disabled}
+      title={disabled ? 'Select a note first' : `${entry.text} — ${entry.meaning}`}
+      style={{
+        padding:'3px 9px', border:'1px solid #e5e7eb', borderRadius:12, background: disabled ? '#f9fafb' : 'white',
+        fontSize:11.5, lineHeight:1.35, color: disabled ? '#c3c9d4' : '#374151',
+        cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.6 : 1, transition:'all 0.12s',
+      }}
+      onMouseEnter={e => { if (disabled) return; e.currentTarget.style.background='#eff6ff'; e.currentTarget.style.borderColor='#93c5fd' }}
+      onMouseLeave={e => { if (disabled) return; e.currentTarget.style.background='white'; e.currentTarget.style.borderColor='#e5e7eb' }}
+    >{entry.text}</button>
+  )
+}
+
+// One catalog group as a collapsible section; its sub-headings are full-width labels.
+function TermGroup({ id, title, onPick, disabled }) {
+  const entries = entriesOf(id)
+  const subs = []
+  entries.forEach(e => { if (subs[subs.length - 1]?.[0] !== e.sub) subs.push([e.sub, []]); subs[subs.length - 1][1].push(e) })
+  const showSubs = subs.length > 1
+  return (
+    <PaletteSection title={`${title} (${entries.length})`}>
+      {subs.map(([sub, list]) => (
+        <div key={sub} style={{ display:'flex', flexWrap:'wrap', gap:4, flexBasis:'100%' }}>
+          {showSubs && <div style={{ flexBasis:'100%', fontSize:10, fontWeight:700, letterSpacing:'0.05em', color:'#9ca3af', textTransform:'uppercase', margin:'4px 0 0' }}>{sub}</div>}
+          {list.map(e => <TermChip key={e.id} entry={e} onPick={onPick} disabled={disabled} />)}
+        </div>
+      ))}
+    </PaletteSection>
   )
 }
 
@@ -168,9 +203,9 @@ function PalettesTab({ search }) {
     (c.eventIdx || 0) === (selectedEventIdx || 0),
   )
 
-  const handleTempoMark = (label) => hasSelection && addMark(selectedPartId, selectedMeasureIdx, selectedBeatIdx, label, 'tempo')
   const handleDynamic   = (label) => hasSelection && addMark(selectedPartId, selectedMeasureIdx, selectedBeatIdx, label, 'dynamic')
-  const handleExpr      = (label) => hasSelection && addMark(selectedPartId, selectedMeasureIdx, selectedBeatIdx, label, 'text')
+  // A word from the vocabulary catalog: its kind decides the mark type (dynamic / tempo / text).
+  const handleTerm = (e) => hasSelection && addMark(selectedPartId, selectedMeasureIdx, selectedBeatIdx, e.text, e.kind)
 
   // Navigation markers drive playback order (see utils/segnoNavigation.js). With a
   // NOTE selected the marker belongs to that note: Segno/Coda resume at it, and
@@ -228,26 +263,18 @@ function PalettesTab({ search }) {
       })),
     },
     {
-      title:'Tempo', items: TEMPO_MARKS.map(t => ({
-        symbol:'♩=', label:t, disabled:!hasSelection, onClick:()=>handleTempoMark(t),
-      })),
-    },
-    {
-      title:'Dynamics', items: DYNAMICS.map(d => ({
-        symbol:'𝆑', label:d, disabled:!hasSelection, onClick:()=>handleDynamic(d),
-      })),
-    },
-    {
-      title:'Text', items: EXPRESSION.map(t => ({
-        symbol:'𝄐', label:t, disabled:!hasSelection, onClick:()=>handleExpr(t),
+      title:'Dynamics', items: entriesOf('dynamics').map(e => ({
+        symbol:'𝆑', label:e.text, hint:e.meaning, disabled:!hasSelection, onClick:()=>handleDynamic(e.text),
       })),
     },
   ]
 
+  const termHits = search.trim() ? searchCatalog(search, 150) : []
+
   const filtered = search.trim()
     ? allPalettes.map(p => ({
         ...p,
-        items: p.items.filter(i => i.label.toLowerCase().includes(search.toLowerCase()))
+        items: p.items.filter(i => (i.label + ' ' + (i.hint || '')).toLowerCase().includes(search.toLowerCase()))
       })).filter(p => p.items.length > 0)
     : allPalettes
 
@@ -320,12 +347,28 @@ function PalettesTab({ search }) {
         actions={{ addRepeat, updateRepeat, removeRepeat, addVolta, updateVolta, removeVolta }}
       />
       {filtered.map((p, i) => (
-        <PaletteSection key={p.title} title={p.title} defaultOpen={!!p.defaultOpen}>
+        <PaletteSection key={p.title} title={p.title} defaultOpen={!!p.defaultOpen} forceOpen={!!search.trim()}>
           {p.items.map(item => (
             <PaletteItem key={item.label} {...item} />
           ))}
         </PaletteSection>
       ))}
+      {search.trim() ? (
+        termHits.length > 0 && (
+          <PaletteSection title={`Words & techniques — ${termHits.length}${termHits.length >= 150 ? '+' : ''} found`} forceOpen>
+            {termHits.map(e => <TermChip key={e.id} entry={e} onPick={handleTerm} disabled={!hasSelection} />)}
+          </PaletteSection>
+        )
+      ) : (
+        <>
+          <div style={{ padding:'12px 12px 4px', fontSize:10.5, fontWeight:700, letterSpacing:'0.06em', color:'#9ca3af' }}>
+            WORDS &amp; TECHNIQUES
+          </div>
+          {CATALOG_GROUPS.filter(([, , kind]) => kind !== 'dynamic').map(([id, title]) => (
+            <TermGroup key={id} id={id} title={title} onPick={handleTerm} disabled={!hasSelection} />
+          ))}
+        </>
+      )}
     </div>
   )
 }
