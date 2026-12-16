@@ -69,7 +69,11 @@ const MEASURES_PER_LINE = 5;
 // dependency array) causes an infinite render loop. Reusing one constant avoids that.
 const EMPTY_ARR = [];
 
-const NOTE_STEM_WIDTH = 1.1;
+// Engraving weights, in staff spaces — MuseScore 4's defaults for the Leland font
+// (the same numbers as the <appearance> block of a MuseScore MusicXML export:
+// staff 1.1, stem 1.0, ledger 1.6, thin barline 1.8 tenths = 0.11 / 0.10 / 0.16 / 0.18 sp).
+const ENGRAVING_SP = { staffLine: 0.11, stem: 0.10, ledger: 0.16, barline: 0.18 };
+const NOTE_STEM_WIDTH = ENGRAVING_SP.stem * 10; // VexFlow units, at its native 10-unit staff space
 const NOTE_STEM_HEIGHT = Stem.HEIGHT;
 const LEDGER_LINE_OFFSET = StaveNote.LEDGER_LINE_OFFSET;
 
@@ -94,13 +98,47 @@ function scaleMusicGlyphs(svg, scale) {
   svg.querySelectorAll("text").forEach((text) => {
     const family = text.getAttribute("font-family") || "";
     const isTupletText = text.closest(".vf-tuplet");
-    if (!/Bravura|Academico/i.test(family) && !isTupletText) return;
+    // Leland is the music font now. It used to be matched as "Bravura|Academico" only, so Leland
+    // noteheads / clefs / accidentals skipped this step and were drawn ~20% too big for the staff.
+    if (!/Leland|Bravura|Academico/i.test(family) && !isTupletText) return;
 
     const size = text.getAttribute("font-size");
     const match = size?.match(/^(\d*\.?\d+)(.*)$/);
     if (!match) return;
 
+    // A notehead shrinks towards its left edge. If its stem is on the RIGHT edge (stem up, or a
+    // displaced head left of the stem) the head would pull away from the stem — so measure it
+    // before shrinking and slide it back against the stem afterwards.
+    let slide = 0;
+    if (text.closest(".vf-notehead")) {
+      try {
+        const note = text.closest(".vf-stavenote");
+        const stemPath = note?.querySelector(".vf-stem path")?.getAttribute("d");
+        const stemX = stemPath ? parseFloat(stemPath.slice(1)) : NaN;
+        const x0 = parseFloat(text.getAttribute("x"));
+        const w0 = text.getBBox().width;
+        if (Number.isFinite(stemX) && Number.isFinite(x0) && w0 > 0 && Math.abs(x0 + w0 - stemX) < w0 * 0.2)
+          slide = w0 * (1 - scale);
+      } catch { /* detached SVG: leave the head where VexFlow put it */ }
+    }
+
     text.setAttribute("font-size", `${Number(match[1]) * scale}${match[2]}`);
+    if (slide) text.setAttribute("x", String(parseFloat(text.getAttribute("x")) + slide));
+  });
+}
+
+// VexFlow ignores lineWidth for the five staff lines and draws barlines one unit wide, so set the
+// engraving weights explicitly, in staff spaces (sp = one staff space in drawing units).
+function applyEngravingWeights(svg, sp) {
+  if (!svg) return;
+  svg.querySelectorAll(".vf-stave > path").forEach((l) => l.setAttribute("stroke-width", String(ENGRAVING_SP.staffLine * sp)));
+  svg.querySelectorAll(".vf-stavebarline rect").forEach((r) => {
+    const w = parseFloat(r.getAttribute("width")), h = parseFloat(r.getAttribute("height"));
+    // only thin barlines (tall + narrow); repeat dots etc. are left alone
+    if (!(w > 0) || w > sp * 0.3 || !(h > sp)) return;
+    const nw = ENGRAVING_SP.barline * sp;
+    r.setAttribute("x", String(parseFloat(r.getAttribute("x")) - (nw - w) / 2));
+    r.setAttribute("width", String(nw));
   });
 }
 // ── Unified "above/below staff" clearance ──────────────────────────────────
@@ -1439,7 +1477,7 @@ export default function ScoreRenderer() {
           });
           stave.setDefaultLedgerLineStyle({
             strokeStyle: "#444",
-            lineWidth: STAFF_LINE_WIDTH_PX * notationScale,
+            lineWidth: ENGRAVING_SP.ledger * 10 * notationScale,
           });
           stave.setContext(ctx).draw();
 
@@ -2884,6 +2922,7 @@ export default function ScoreRenderer() {
     }
 
     scaleMusicGlyphs(svgEl, notationScale);
+    applyEngravingWeights(svgEl, 10 * notationScale);
 
     // Zones are measured in drawing units, but everything that uses them
     // (hit areas, the ghost note, highlights) is positioned in screen pixels.
