@@ -77,8 +77,8 @@ export function exportMusicXML(score) {
         xml('key', {}, xmlLeaf('fifths', ks)),
         xml('time', {}, xmlLeaf('beats', ts.beats), xmlLeaf('beat-type', ts.beatType)),
         xml('clef', {},
-          xmlLeaf('sign', clef === 'bass' ? 'F' : 'G'),
-          xmlLeaf('line', clef === 'bass' ? '4' : '2'),
+          xmlLeaf('sign', clef === 'bass' ? 'F' : clef === 'alto' || clef === 'tenor' ? 'C' : 'G'),
+          xmlLeaf('line', clef === 'bass' ? '4' : clef === 'alto' ? '3' : clef === 'tenor' ? '4' : '2'),
           clef === 'treble8' ? xmlLeaf('clef-octave-change', '-1') : ''
         )
       ) : ''
@@ -461,7 +461,8 @@ export function importMusicXML(xmlText) {
           if (!sign) return
           const staff = clefEl.getAttribute('number') || '1'
           const octChange = parseInt(xmlQuery(clefEl, 'clef-octave-change')?.textContent || '0', 10)
-          const clef = sign === 'F' ? 'bass' : sign === 'C' ? 'alto' : (octChange === -1 ? 'treble8' : 'treble')
+          const line = parseInt(xmlQuery(clefEl, 'line')?.textContent || '3', 10)
+          const clef = sign === 'F' ? 'bass' : sign === 'C' ? (line === 4 ? 'tenor' : 'alto') : (octChange === -1 ? 'treble8' : 'treble')
           clefsByStaff.set(staff, clef)
         })
       }

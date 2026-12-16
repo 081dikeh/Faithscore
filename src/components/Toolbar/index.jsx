@@ -76,7 +76,7 @@ export default function Toolbar() {
 
   const selectedPart  = score.parts.find(p => p.id === selectedPartId)
   const clef          = selectedPart?.clef || 'treble'
-  const octaveOptions = clef === 'bass' ? [1,2,3,4,5] : [3,4,5,6]
+  const octaveOptions = clef === 'bass' ? [1,2,3,4,5] : clef === 'tenor' ? [2,3,4,5] : [3,4,5,6]
 
   function handleDuration(val) {
     if (liveNote) changeSelectedDuration(val, liveNote.dots || 0)

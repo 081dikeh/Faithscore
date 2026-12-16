@@ -349,7 +349,12 @@ export function annotateBeats(notes) {
 
 // ─── Data helpers ─────────────────────────────────────────────────────────────
 
-function makeEmptyMeasure(timeSig, keySig) {
+// Octave the note-input cursor starts in for each clef.
+function defaultOctaveForClef(clef) {
+  return clef === 'bass' || clef === 'tenor' ? 3 : 4
+}
+
+export function makeEmptyMeasure(timeSig, keySig) {
   const ts = timeSig || { beats: 4, beatType: 4 }
   const ks = keySig ?? 0
   const rests = makeRests(measureCapacity(ts), 'init')
@@ -898,7 +903,7 @@ export const useScoreStore = create((set, get) => ({
 
   getDefaultOctaveForPart: (partId) => {
     const part = get().score.parts.find(p => p.id === partId)
-    return part?.clef === 'bass' ? 3 : 4
+    return defaultOctaveForClef(part?.clef)
   },
 
   // ── Selection ──────────────────────────────────────────────────────────────
@@ -910,7 +915,7 @@ export const useScoreStore = create((set, get) => ({
       selectedMeasureIndex: measureIndex,
       selectedNoteId: null,
       selectedMarking: null,
-      selectedOctave: part?.clef === 'bass' ? 3 : 4,
+      selectedOctave: defaultOctaveForClef(part?.clef),
     })
   },
 

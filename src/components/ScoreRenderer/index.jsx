@@ -135,6 +135,13 @@ const REST_KEYS = {
 // "8vb" mark, and the notes are written an octave above where they sound.
 REST_KEYS.treble8 = REST_KEYS.treble;
 
+// C clefs. Alto: lines bottom→top F3 A3 C4 E4 G4 (middle line C4).
+// Tenor: D3 F3 A3 C4 E4 (middle line A3). Whole rests hang from line 4,
+// half rests sit on the middle line, the rest are centred.
+const cClefRests = (mid, whole) => ({ w: whole, h: mid, q: mid, 8: mid, 16: mid, 32: mid, 64: mid });
+REST_KEYS.alto = cClefRests("c/4", "e/4");
+REST_KEYS.tenor = cClefRests("a/3", "c/4");
+
 function addClefTo(stave, clef) {
   if (clef === "treble8") stave.addClef("treble", "default", "8vb");
   else stave.addClef(clef);
@@ -270,7 +277,9 @@ function buildVfNote(
 ) {
   const restKeyMap = REST_KEYS[clef] || REST_KEYS.treble;
   const restKey = restKeyMap[n.duration] || restKeyMap["8"]; // per-duration position
-  const clefOpt = clef === "bass" ? { clef: "bass" } : {};
+  // VexFlow reads note keys relative to the clef it is told about, so every clef that is not
+  // the treble default must be passed. (treble8 is written as treble, an octave up — see keys below.)
+  const clefOpt = clef === "bass" || clef === "alto" || clef === "tenor" ? { clef } : {};
 
   if (n.isRest) {
     const sn = new StaveNote({
@@ -286,7 +295,7 @@ function buildVfNote(
     return sn;
   }
 
-  const defKey = clef === "bass" ? "f/3" : "b/4";
+  const defKey = clef === "bass" ? "f/3" : clef === "alto" ? "c/4" : clef === "tenor" ? "a/3" : "b/4";
   const allNotes = [n, ...chordExtras];
   const keys = allNotes.map((nn) =>
     nn.pitch ? `${nn.pitch.step.toLowerCase()}/${nn.pitch.octave + (clef === "treble8" ? 1 : 0)}` : defKey,

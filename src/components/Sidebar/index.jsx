@@ -259,6 +259,8 @@ function PalettesTab({ search }) {
       title:'Clefs', items:[
         { clef:'treble',  symbol:glyph('\uE050', 17), label:'Treble',     hint:'Treble clef (G clef)' },
         { clef:'bass',    symbol:glyph('\uE062', 17), label:'Bass',       hint:'Bass clef (F clef)' },
+        { clef:'alto',    symbol:glyph('\uE05C', 17), label:'Alto',       hint:'Alto clef (C clef) — middle C on the 3rd line (viola, alto trombone)' },
+        { clef:'tenor',   symbol:glyph('\uE05C', 17), label:'Tenor',      hint:'Tenor clef (C clef) — middle C on the 4th line (cello and bassoon high passages, tenor trombone)' },
         { clef:'treble8', symbol:glyph('\uE052', 17), label:'Treble 8vb', hint:'Treble clef sounding an octave lower (tenor voice, guitar)' },
       ].map(c => ({
         ...c,
@@ -484,7 +486,7 @@ function PartsTab() {
           }}
         >
           <span style={{ fontSize:15 }}>
-            {p.clef === 'bass' ? '𝄢' : '𝄞'}
+            {p.clef === 'bass' ? '𝄢' : p.clef === 'alto' || p.clef === 'tenor' ? '𝄡' : '𝄞'}
           </span>
           <span style={{ flex:1, fontSize:12.5, fontWeight:500, color:'#1e2433' }}>
             {p.label || p.name || `Part ${i+1}`}

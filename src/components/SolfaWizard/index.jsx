@@ -8,7 +8,16 @@ import { VOICE_COMBOS, buildEmptySolfaScore } from '../../store/solfaStore'
 import { FONT_SCORE } from '../../fonts/fonts'
 
 const KEYS = ['C','G','D','A','E','B','F#','Db','Ab','Eb','Bb','F']
-const TIME_SIGS = [{beats:2,label:'2/4'},{beats:3,label:'3/4'},{beats:4,label:'4/4'},{beats:6,label:'6/8'}]
+// Same list the Solfa sidebar offers, so a signature behaves identically whether it is
+// chosen here or changed later from the sidebar.
+const TIME_SIGS = [
+  { label:'2/4', beats:2, beatType:4 }, { label:'3/4', beats:3, beatType:4 },
+  { label:'4/4', beats:4, beatType:4 }, { label:'5/4', beats:5, beatType:4 },
+  { label:'6/4', beats:6, beatType:4 }, { label:'7/4', beats:7, beatType:4 },
+  { label:'3/8', beats:3, beatType:8 }, { label:'5/8', beats:5, beatType:8 },
+  { label:'6/8', beats:6, beatType:8 }, { label:'7/8', beats:7, beatType:8 },
+  { label:'9/8', beats:9, beatType:8 }, { label:'12/8',beats:12,beatType:8 },
+]
 
 // Voice combo cards with descriptions
 const COMBO_INFO = {
@@ -33,7 +42,7 @@ export default function SolfaWizard({onDone, onCancel}) {
   const [measures, setMeasures] = useState(12)
 
   function finish() {
-    const score = buildEmptySolfaScore(combo, key, timeSig.beats, measures)
+    const score = buildEmptySolfaScore(combo, key, timeSig.beats, measures, timeSig.beatType)
     score.title    = title    || 'Untitled'
     score.composer = composer || ''
     score.tempo    = tempo
@@ -167,14 +176,14 @@ export default function SolfaWizard({onDone, onCancel}) {
 
               <div>
                 <label style={S.label}>Time signature</label>
-                <div style={{display:'flex',gap:6}}>
+                <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
                   {TIME_SIGS.map(ts=>(
                     <button key={ts.label}
-                      onClick={()=>setTimeSig({beats:ts.beats,beatType:ts.beats===6?8:4})}
-                      style={{flex:1,padding:'8px 0',border:`2px solid ${timeSig.beats===ts.beats?'#2563eb':'#e5e7eb'}`,
-                        borderRadius:6,background:timeSig.beats===ts.beats?'#eff6ff':'white',
+                      onClick={()=>setTimeSig({beats:ts.beats,beatType:ts.beatType})}
+                      style={{flex:'1 0 15%',padding:'8px 0',border:`2px solid ${(timeSig.beats===ts.beats&&timeSig.beatType===ts.beatType)?'#2563eb':'#e5e7eb'}`,
+                        borderRadius:6,background:(timeSig.beats===ts.beats&&timeSig.beatType===ts.beatType)?'#eff6ff':'white',
                         cursor:'pointer',fontSize:14,fontWeight:700,
-                        color:timeSig.beats===ts.beats?'#2563eb':'#374151',
+                        color:(timeSig.beats===ts.beats&&timeSig.beatType===ts.beatType)?'#2563eb':'#374151',
                         fontFamily:FONT_SCORE}}>
                       {ts.label}
                     </button>

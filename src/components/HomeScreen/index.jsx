@@ -2,7 +2,7 @@
 import ThemeToggle from '../ThemeToggle'
 import { useState, useEffect, useRef } from 'react'
 import { Music, Puzzle, Headphones, BookOpen, Search, List, LayoutGrid, Cloud, X } from 'lucide-react'
-import { useScoreStore } from '../../store/scoreStore'
+import { useScoreStore, makeEmptyMeasure } from '../../store/scoreStore'
 import { useSolfaStore } from '../../store/solfaStore'
 import SolfaWizard from '../SolfaWizard'
 import { supabase } from '../../lib/supabase'
@@ -164,14 +164,9 @@ const TIME_SIGS = [
 // ─── Score factory ────────────────────────────────────────────────────────────
 function buildScore(partDefs, meta) {
   const ts = { beats: meta.timeSig.b, beatType: meta.timeSig.bt }
-  const makeRest = () => ({
-    id: crypto.randomUUID(), isRest: true, pitch: null,
-    duration: ts.beats >= 4 ? 'w' : ts.beats >= 2 ? 'h' : 'q', dots: 0,
-  })
-  const makeMeasure = () => ({
-    id: crypto.randomUUID(), timeSignature: ts, keySignature: meta.key,
-    barline: 'single', notes: [makeRest()],
-  })
+  // Same factory the sidebar's time-signature change uses: the bar is filled with
+  // rests that add up to its real length (9/8 = 4.5 beats, 12/8 = 6, …).
+  const makeMeasure = () => ({ ...makeEmptyMeasure({ ...ts }, meta.key), barline: 'single' })
   return {
     id: crypto.randomUUID(),
     title: meta.title || 'Untitled Score',

@@ -113,10 +113,10 @@ function makeEmptyBeat() {
 }
 
 // A measure with `numBeats` empty beats
-function makeEmptyMeasure(numBeats=4) {
+function makeEmptyMeasure(numBeats=4, beatType=4) {
   return {
     id:uid(),
-    timeSignature:{beats:numBeats,beatType:4},
+    timeSignature:{beats:numBeats,beatType},
     beats:Array.from({length:numBeats},()=>makeEmptyBeat()),
   }
 }
@@ -178,10 +178,10 @@ function shiftMeasureRefs(score, at, delta) {
   }
 }
 
-function makePart(voiceDef, numMeasures=12, numBeats=4) {
+function makePart(voiceDef, numMeasures=12, numBeats=4, beatType=4) {
   return {
     id:voiceDef.id, name:voiceDef.name, label:voiceDef.label,
-    measures:Array.from({length:numMeasures},()=>makeEmptyMeasure(numBeats)),
+    measures:Array.from({length:numMeasures},()=>makeEmptyMeasure(numBeats,beatType)),
   }
 }
 
@@ -280,7 +280,7 @@ export function movePartInScore(score, partId, dir) {
   return { ...score, parts: next }
 }
 
-export function buildEmptySolfaScore(voiceComboKey='satb',key='C',beats=4,numMeasures=12) {
+export function buildEmptySolfaScore(voiceComboKey='satb',key='C',beats=4,numMeasures=12,beatType=4) {
   const combo=VOICE_COMBOS[voiceComboKey]||VOICE_COMBOS.satb
   return {
     id:uid(), type:'solfa', title:'Untitled', key,
@@ -291,9 +291,9 @@ export function buildEmptySolfaScore(voiceComboKey='satb',key='C',beats=4,numMea
     // Side margin defaults to 10mm (not the staff app's 14mm) — see the
     // comment on DEFAULT_SF_MARGIN_SIDE in exportSolfa.js for why.
     pageSettings: { size: 'A4', marginTop: 8, marginBottom: 8, marginSide: 10 },
-    tempo:80, timeSignature:{beats,beatType:4},
+    tempo:80, timeSignature:{beats,beatType},
     voiceCombo:voiceComboKey,
-    parts:combo.voices.map(v=>makePart(v,numMeasures,beats)),
+    parts:combo.voices.map(v=>makePart(v,numMeasures,beats,beatType)),
     sections:[], slurs:[], ties:[], marks:[], _savedAt:null, _cloudId:null,
     lyricLayout:'inline', lyricDuplication:'per-voice-copy',
     verses:[], navigationMarkers:[], instrumentalMeasures:[], repeats:[], voltas:[],
